@@ -252,6 +252,8 @@ jobs:
         build-type: RelWithDebInfo
         pre-release: false
         add-to-environment: true
+        # [Karto] The cache key ignores the container, so an ubuntu:latest build of SDL leaked into the debian:oldstable AppImage and raised its glibc floor.
+        discriminator: ${{ inputs.os_image }}
 
     - name: Build
       env:

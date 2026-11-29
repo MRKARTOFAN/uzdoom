@@ -32,6 +32,281 @@
 #include "hwrenderer/scene/hw_portal.h"
 #include "hw_fakeflat.h"
 #include "hw_walldispatcher.h"
+#include "c_cvars.h"
+#include "c_dispatch.h"
+#include <unordered_map>
+#include <vector>
+#include <atomic>
+
+CVAR(Bool, r_fillvertexcache, true, 0)
+CVAR(Bool, r_missinghackcache, true, 0)
+CVAR(Bool, r_missinghackcache_verify, false, 0)
+
+extern std::atomic<bool> TicWorkerBusy;
+uint64_t MissingHackStats[5];
+
+namespace
+{
+	struct FMissingSearchEntry
+	{
+		uint32_t Planez = 0;
+		bool Ok = false;
+		std::vector<subsector_t*> Handled;
+		std::vector<std::pair<sector_t*, uint64_t>> Sectors;
+		struct FSide { side_t* Side; int Top, Bottom; };
+		std::vector<FSide> Sides;
+	};
+
+	struct FMissingDeps
+	{
+		std::vector<sector_t*> Sectors;
+		std::vector<side_t*> Sides;
+		bool Uncacheable = false;
+	};
+
+	FLevelLocals* MissingHackLevel = nullptr;
+	int MissingHackStartTime = 0;
+	uint32_t MissingHackPass = 0, MissingDepPass = 0;
+	int MissingHackMapTime = 0;
+	bool MissingHackPassBusy = false;
+	std::vector<uint64_t> SectorPrints;
+	std::vector<uint32_t> SectorPrintPass, SectorDepPass, SideDepPass;
+	std::unordered_map<uint64_t, FMissingSearchEntry> MissingSearches;
+	FMissingDeps* MissingDeps = nullptr;
+	std::vector<uint32_t> EntryStamp[2], EntryIndex[2];
+	uint32_t EntryPass[2];
+	const void* EntryOwner[2];
+
+	template<class T> int FindMissingEntry(int which, const T& list, subsector_t* sub)
+	{
+		auto scan = [&]()
+		{
+			for (unsigned i = 0; i < list.Size(); i++) if (list[i].sub == sub) return int(i);
+			return -1;
+		};
+		auto& stamps = EntryStamp[which];
+		if (!r_missinghackcache || EntryOwner[which] != &list || unsigned(sub->Index()) >= stamps.size()) return scan();
+		int found = -1;
+		if (stamps[sub->Index()] == EntryPass[which])
+		{
+			const unsigned index = EntryIndex[which][sub->Index()];
+			found = index < list.Size() && list[index].sub == sub ? int(index) : scan();
+		}
+		if (r_missinghackcache_verify && found != scan()) ++MissingHackStats[4];
+		return found;
+	}
+
+	void NoteMissingEntry(int which, const void* list, subsector_t* sub, unsigned index)
+	{
+		if (!r_missinghackcache || EntryOwner[which] != list || sub->Index() >= int(EntryStamp[which].size())) return;
+		EntryStamp[which][sub->Index()] = EntryPass[which];
+		EntryIndex[which][sub->Index()] = index;
+	}
+
+	void BeginMissingEntries(int which, const void* list, FLevelLocals* level)
+	{
+		EntryOwner[which] = list;
+		if (EntryStamp[which].size() != level->subsectors.Size())
+		{
+			EntryStamp[which].assign(level->subsectors.Size(), 0);
+			EntryIndex[which].assign(level->subsectors.Size(), 0);
+			EntryPass[which] = 0;
+		}
+		if (++EntryPass[which] == 0)
+		{
+			std::fill(EntryStamp[which].begin(), EntryStamp[which].end(), 0);
+			EntryPass[which] = 1;
+		}
+	}
+
+	void NoteDepSector(sector_t* sec)
+	{
+		if (!MissingDeps) return;
+		// [Karto] hw_FakeFlat substitutes view-dependent planes here; such searches are not kept.
+		if (sec->GetHeightSec() && sec->heightsec != sec) MissingDeps->Uncacheable = true;
+		auto& pass = SectorDepPass[sec->Index()];
+		if (pass == MissingDepPass) return;
+		pass = MissingDepPass;
+		MissingDeps->Sectors.push_back(sec);
+	}
+
+	void NoteDepSide(side_t* side)
+	{
+		if (!MissingDeps) return;
+		auto& pass = SideDepPass[side->Index()];
+		if (pass == MissingDepPass) return;
+		pass = MissingDepPass;
+		MissingDeps->Sides.push_back(side);
+	}
+
+	uint64_t ComputeSectorPrint(const sector_t* sec)
+	{
+		uint64_t hash = 14695981039346656037ull;
+		for (const secplane_t* plane : { &sec->floorplane, &sec->ceilingplane })
+		{
+			hash = MissingHackHash(hash, &plane->normal, sizeof(plane->normal));
+			hash = MissingHackHash(hash, &plane->D, sizeof(plane->D));
+			hash = MissingHackHash(hash, &plane->negiC, sizeof(plane->negiC));
+		}
+		for (int which : { sector_t::floor, sector_t::ceiling })
+		{
+			const double texz = sec->planes[which].TexZ;
+			const int texture = sec->planes[which].Texture.GetIndex();
+			hash = MissingHackHash(hash, &texz, sizeof(texz));
+			hash = MissingHackHash(hash, &texture, sizeof(texture));
+		}
+		const sector_t* heightsec = sec->heightsec;
+		const unsigned ffloors = sec->e->XFloor.ffloors.Size();
+		hash = MissingHackHash(hash, &sec->MoreFlags, sizeof(sec->MoreFlags));
+		hash = MissingHackHash(hash, &heightsec, sizeof(heightsec));
+		hash = MissingHackHash(hash, &sec->transdoor, sizeof(sec->transdoor));
+		hash = MissingHackHash(hash, &sec->transdoorheight, sizeof(sec->transdoorheight));
+		return MissingHackHash(hash, &ffloors, sizeof(ffloors));
+	}
+}
+
+uint64_t MissingHackHash(uint64_t hash, const void* data, size_t size)
+{
+	auto bytes = static_cast<const uint8_t*>(data);
+	size_t i = 0;
+	for (; i + 8 <= size; i += 8)
+	{
+		uint64_t word;
+		memcpy(&word, bytes + i, 8);
+		hash = (hash ^ word) * 0x9E3779B97F4A7C15ull;
+		hash ^= hash >> 29;
+	}
+	for (; i < size; ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
+	return hash;
+}
+
+void MissingHackNewPass(FLevelLocals* level)
+{
+	if (MissingHackLevel != level || MissingHackStartTime != level->starttime || SectorPrints.size() != level->sectors.Size() ||
+		SideDepPass.size() != level->sides.Size())
+	{
+		MissingHackLevel = level;
+		MissingHackStartTime = level->starttime;
+		MissingSearches.clear();
+		SectorPrints.assign(level->sectors.Size(), 0);
+		SectorPrintPass.assign(level->sectors.Size(), 0);
+		SectorDepPass.assign(level->sectors.Size(), 0);
+		SideDepPass.assign(level->sides.Size(), 0);
+		MissingHackPass = MissingDepPass = 0;
+	}
+	if (++MissingHackPass == 0)
+	{
+		std::fill(SectorPrintPass.begin(), SectorPrintPass.end(), 0);
+		MissingHackPass = 1;
+	}
+	MissingHackMapTime = level->maptime;
+	MissingHackPassBusy = TicWorkerBusy.load(std::memory_order_acquire);
+}
+
+// [Karto] A worker tic may move sectors while the frame reads them; a result is only kept when no tic ran since the pass
+// began, so its fingerprints and its output come from the same values.
+bool MissingHackCanStore()
+{
+	return !MissingHackPassBusy && !TicWorkerBusy.load(std::memory_order_acquire) && MissingHackLevel && MissingHackLevel->maptime == MissingHackMapTime;
+}
+
+uint64_t MissingHackSectorPrint(sector_t* sec)
+{
+	const int index = sec->Index();
+	if (SectorPrintPass[index] != MissingHackPass)
+	{
+		SectorPrintPass[index] = MissingHackPass;
+		SectorPrints[index] = ComputeSectorPrint(sec);
+	}
+	return SectorPrints[index];
+}
+
+CCMD(missinghack_stats)
+{
+	Printf("MISSINGHACK seg_hits=%llu seg_misses=%llu search_hits=%llu search_misses=%llu mismatches=%llu searches_kept=%zu\n",
+		(unsigned long long)MissingHackStats[0], (unsigned long long)MissingHackStats[1], (unsigned long long)MissingHackStats[2],
+		(unsigned long long)MissingHackStats[3], (unsigned long long)MissingHackStats[4], MissingSearches.size());
+	if (argv.argc() > 1) memset(MissingHackStats, 0, sizeof(MissingHackStats));
+}
+
+bool HWDrawInfo::CachedMissingSearch(int kind, subsector_t* subsec, float planez)
+{
+	auto run = [&]()
+	{
+		switch (kind)
+		{
+		case 0: return DoOneSectorUpper(subsec, planez, in_area);
+		case 1: return DoOneSectorLower(subsec, planez, in_area);
+		case 2: return DoFakeCeilingBridge(subsec, planez, in_area);
+		default: return DoFakeBridge(subsec, planez, in_area);
+		}
+	};
+	if (!r_missinghackcache) return run();
+	uint32_t bits;
+	memcpy(&bits, &planez, sizeof(bits));
+	const uint64_t key = uint64_t(uint32_t(subsec->Index())) | (uint64_t(kind) << 32) | (uint64_t(uint32_t(in_area)) << 36);
+	auto found = MissingSearches.find(key);
+	if (found != MissingSearches.end() && found->second.Planez == bits)
+	{
+		auto& e = found->second;
+		bool valid = true;
+		for (auto& dep : e.Sectors)
+		{
+			if (MissingHackSectorPrint(dep.first) != dep.second) { valid = false; break; }
+		}
+		for (size_t i = 0; valid && i < e.Sides.size(); ++i)
+		{
+			auto& dep = e.Sides[i];
+			valid = dep.Side->GetTexture(side_t::top).GetIndex() == dep.Top && dep.Side->GetTexture(side_t::bottom).GetIndex() == dep.Bottom;
+		}
+		if (valid)
+		{
+			++MissingHackStats[2];
+			for (auto sub : e.Handled) HandledSubsectors.Push(sub);
+			if (r_missinghackcache_verify)
+			{
+				TArray<subsector_t*> replayed = HandledSubsectors;
+				HandledSubsectors.Clear();
+				rendervalidcount++;
+				subsec->validcount = rendervalidcount;
+				const bool ok = run();
+				bool same = ok == e.Ok && HandledSubsectors.Size() == replayed.Size();
+				for (unsigned i = 0; same && i < replayed.Size(); ++i) same = HandledSubsectors[i] == replayed[i];
+				if (!same) ++MissingHackStats[4];
+				HandledSubsectors = std::move(replayed);
+			}
+			return e.Ok;
+		}
+	}
+	++MissingHackStats[3];
+	FMissingDeps deps;
+	if (++MissingDepPass == 0)
+	{
+		std::fill(SectorDepPass.begin(), SectorDepPass.end(), 0);
+		std::fill(SideDepPass.begin(), SideDepPass.end(), 0);
+		MissingDepPass = 1;
+	}
+	const unsigned first = HandledSubsectors.Size();
+	MissingDeps = &deps;
+	const bool ok = run();
+	MissingDeps = nullptr;
+	if (deps.Uncacheable || !MissingHackCanStore())
+	{
+		if (found != MissingSearches.end()) MissingSearches.erase(found);
+		return ok;
+	}
+	auto& e = MissingSearches[key];
+	e.Planez = bits;
+	e.Ok = ok;
+	e.Handled.clear();
+	for (unsigned i = first; i < HandledSubsectors.Size(); ++i) e.Handled.push_back(HandledSubsectors[i]);
+	e.Sectors.clear();
+	for (auto sec : deps.Sectors) e.Sectors.push_back({ sec, ComputeSectorPrint(sec) });
+	e.Sides.clear();
+	for (auto side : deps.Sides) e.Sides.push_back({ side, side->GetTexture(side_t::top).GetIndex(), side->GetTexture(side_t::bottom).GetIndex() });
+	if (!MissingHackCanStore()) MissingSearches.erase(key);
+	return ok;
+}
 
 //==========================================================================
 //
@@ -46,6 +321,8 @@ void HWDrawInfo::DispatchRenderHacks()
 	TMap<int, gl_subsectorrendernode*>::Iterator ofi(otherFloorPlanes);
 	HWFlat glflat;
 	glflat.section = nullptr;
+	// [Karto] ProcessSector reads 3D floor light lists, which a worker tic may be rebuilding.
+	std::shared_lock<std::shared_mutex> xfloors(XFloorRebuildLock);
 	while (ofi.NextPair(pair))
 	{
 		auto sec = hw_FakeFlat(&Level->sectors[pair->Key], in_area, false);
@@ -129,19 +406,131 @@ int HWDrawInfo::SetupLightsForOtherPlane(subsector_t * sub, FDynLightData &light
 //
 //==========================================================================
 
+// [Karto] Fill-plane vertices depend only on the subsector's geometry and the plane, so they are cached per (subsector,
+// plane) while the plane's exact values hold.
+namespace
+{
+	struct FFillVertex
+	{
+		float x, z, y, u, v;
+	};
+
+	struct FFillVertexCache
+	{
+		DVector3 Normal;
+		double D = 0, NegIC = 0;
+		std::vector<FFillVertex> Vertices;
+		int Resident = -1;
+		uint32_t Written = 0;
+	};
+
+	struct FFillVertexKey
+	{
+		const subsector_t* Sub;
+		const secplane_t* Plane;
+		bool operator==(const FFillVertexKey& other) const { return Sub == other.Sub && Plane == other.Plane; }
+	};
+
+	struct FFillVertexKeyHash
+	{
+		size_t operator()(const FFillVertexKey& key) const
+		{
+			return std::hash<const void*>()(key.Sub) * size_t(33) ^ std::hash<const void*>()(key.Plane);
+		}
+	};
+
+	std::unordered_map<FFillVertexKey, FFillVertexCache, FFillVertexKeyHash> FillVertexCache;
+	const FLevelLocals* FillVertexLevel = nullptr;
+	int FillVertexStartTime = 0;
+	unsigned FillVertexOwner = 0;
+	unsigned FillResidentNext = 0;
+}
+
 int HWDrawInfo::CreateOtherPlaneVertices(subsector_t *sub, const secplane_t *plane)
 {
+	// [Karto] A reload reuses addresses; starttime separates maps that share the Level object.
+	if (r_fillvertexcache && (FillVertexLevel != Level || FillVertexStartTime != Level->starttime || FillVertexOwner != screen->mVertexData->Generation))
+	{
+		FillVertexCache.clear();
+		FillVertexLevel = Level;
+		FillVertexStartTime = Level->starttime;
+		FillVertexOwner = screen->mVertexData->Generation;
+		FillResidentNext = FFlatVertexBuffer::RESIDENT_START;
+	}
+	FFillVertexCache* cached = nullptr;
+	if (r_fillvertexcache)
+	{
+		auto found = FillVertexCache.find({ sub, plane });
+		if (found != FillVertexCache.end())
+		{
+			auto& e = found->second;
+			if (e.Vertices.size() == sub->numlines && e.D == plane->D && e.NegIC == plane->negiC &&
+				e.Normal.X == plane->normal.X && e.Normal.Y == plane->normal.Y && e.Normal.Z == plane->normal.Z)
+				cached = &e;
+		}
+		if (cached == nullptr)
+		{
+			auto& e = FillVertexCache[{ sub, plane }];
+			e.Normal = plane->normal;
+			e.D = plane->D;
+			e.NegIC = plane->negiC;
+			e.Vertices.resize(sub->numlines);
+			for (unsigned int k = 0; k < sub->numlines; k++)
+			{
+				vertex_t *vt = sub->firstline[k].v1;
+				e.Vertices[k] = { float(vt->fX()), float(plane->ZatPoint(vt)), float(vt->fY()), float(vt->fX() / 64.), float(-vt->fY() / 64.) };
+			}
+			e.Written = 0;
+			cached = &e;
+		}
+	}
+	// [Karto] Each copy of the persistent buffer gets the fan once, while the frame reading the other copy is in flight.
+	if (cached && r_missinghackcache && screen->BuffersArePersistent() && screen->mVertexData->mIndex <= FFlatVertexBuffer::RESIDENT_START)
+	{
+		if (cached->Resident < 0 && FillResidentNext + sub->numlines <= FFlatVertexBuffer::BUFFER_SIZE_TO_USE)
+		{
+			cached->Resident = int(FillResidentNext);
+			FillResidentNext += sub->numlines;
+			cached->Written = 0;
+		}
+		if (cached->Resident >= 0)
+		{
+			const uint32_t bit = 1u << screen->mVertexData->GetPipelinePos();
+			if (!(cached->Written & bit))
+			{
+				FFlatVertex* ptr = screen->mVertexData->GetBuffer(cached->Resident);
+				for (auto& src : cached->Vertices) (ptr++)->Set(src.x, src.z, src.y, src.u, src.v, 0.f, 0.f, -1.f);
+				cached->Written |= bit;
+			}
+			return cached->Resident;
+		}
+	}
 	auto alloc = screen->mVertexData->AllocVertices(sub->numlines);
 	auto ptr = alloc.first;
-	for (unsigned int k = 0; k < sub->numlines; k++)
+	if (cached == nullptr)
 	{
-		vertex_t *vt = sub->firstline[k].v1;
-		ptr->x = vt->fX();
-		ptr->z = plane->ZatPoint(vt);
-		ptr->y = vt->fY();
-		ptr->u = vt->fX() / 64.f;
-		ptr->v = -vt->fY() / 64.f;
-		ptr++;
+		for (unsigned int k = 0; k < sub->numlines; k++)
+		{
+			vertex_t *vt = sub->firstline[k].v1;
+			ptr->x = vt->fX();
+			ptr->z = plane->ZatPoint(vt);
+			ptr->y = vt->fY();
+			ptr->u = vt->fX() / 64.f;
+			ptr->v = -vt->fY() / 64.f;
+			ptr++;
+		}
+	}
+	else
+	{
+		const FFillVertex* src = cached->Vertices.data();
+		for (unsigned int k = 0; k < sub->numlines; k++, ptr++, src++)
+		{
+			ptr->x = src->x;
+			ptr->z = src->z;
+			ptr->y = src->y;
+			ptr->u = src->u;
+			ptr->v = src->v;
+		}
 	}
 	return alloc.second;
 }
@@ -197,27 +586,28 @@ void HWDrawInfo::AddUpperMissingTexture(side_t * side, subsector_t *sub, float B
 				return;
 			}
 
-			for (unsigned int i = 0; i < MissingUpperTextures.Size(); i++)
+			if (r_missinghackcache && MissingUpperTextures.Size() == 0) BeginMissingEntries(0, &MissingUpperTextures, Level);
+			const int found = FindMissingEntry(0, MissingUpperTextures, sub);
+			if (found >= 0)
 			{
-				if (MissingUpperTextures[i].sub == sub)
+				const unsigned i = unsigned(found);
+				// Use the lowest adjoining height to draw a fake ceiling if necessary
+				if (Backheight < MissingUpperTextures[i].Planez)
 				{
-					// Use the lowest adjoining height to draw a fake ceiling if necessary
-					if (Backheight < MissingUpperTextures[i].Planez)
-					{
-						MissingUpperTextures[i].Planez = Backheight;
-						MissingUpperTextures[i].seg = seg;
-					}
-
-					msi.MTI_Index = i;
-					msi.seg = seg;
-					MissingUpperSegs.Push(msi);
-					return;
+					MissingUpperTextures[i].Planez = Backheight;
+					MissingUpperTextures[i].seg = seg;
 				}
+
+				msi.MTI_Index = i;
+				msi.seg = seg;
+				MissingUpperSegs.Push(msi);
+				return;
 			}
 			mti.seg = seg;
 			mti.sub = sub;
 			mti.Planez = Backheight;
 			msi.MTI_Index = MissingUpperTextures.Push(mti);
+			NoteMissingEntry(0, &MissingUpperTextures, sub, unsigned(msi.MTI_Index));
 			msi.seg = seg;
 			MissingUpperSegs.Push(msi);
 		}
@@ -264,27 +654,28 @@ void HWDrawInfo::AddLowerMissingTexture(side_t * side, subsector_t *sub, float B
 				return;
 			}
 
-			for (unsigned int i = 0; i < MissingLowerTextures.Size(); i++)
+			if (r_missinghackcache && MissingLowerTextures.Size() == 0) BeginMissingEntries(1, &MissingLowerTextures, Level);
+			const int found = FindMissingEntry(1, MissingLowerTextures, sub);
+			if (found >= 0)
 			{
-				if (MissingLowerTextures[i].sub == sub)
+				const unsigned i = unsigned(found);
+				// Use the highest adjoining height to draw a fake floor if necessary
+				if (Backheight > MissingLowerTextures[i].Planez)
 				{
-					// Use the highest adjoining height to draw a fake floor if necessary
-					if (Backheight > MissingLowerTextures[i].Planez)
-					{
-						MissingLowerTextures[i].Planez = Backheight;
-						MissingLowerTextures[i].seg = seg;
-					}
-
-					msi.MTI_Index = i;
-					msi.seg = seg;
-					MissingLowerSegs.Push(msi);
-					return;
+					MissingLowerTextures[i].Planez = Backheight;
+					MissingLowerTextures[i].seg = seg;
 				}
+
+				msi.MTI_Index = i;
+				msi.seg = seg;
+				MissingLowerSegs.Push(msi);
+				return;
 			}
 			mti.seg = seg;
 			mti.sub = sub;
 			mti.Planez = Backheight;
 			msi.MTI_Index = MissingLowerTextures.Push(mti);
+			NoteMissingEntry(1, &MissingLowerTextures, sub, unsigned(msi.MTI_Index));
 			msi.seg = seg;
 			MissingLowerSegs.Push(msi);
 		}
@@ -313,8 +704,8 @@ bool HWDrawInfo::DoOneSectorUpper(subsector_t * subsec, float Planez, area_t in_
 		subsector_t * backsub = seg->PartnerSeg->Subsector;
 
 		// already checked?
-		if (backsub->validcount == validcount) continue;
-		backsub->validcount = validcount;
+		if (backsub->validcount == rendervalidcount) continue;
+		backsub->validcount = rendervalidcount;
 
 		if (seg->frontsector != seg->backsector && seg->linedef)
 		{
@@ -322,6 +713,7 @@ bool HWDrawInfo::DoOneSectorUpper(subsector_t * subsec, float Planez, area_t in_
 			// we can be sure that render_sector is the real sector!
 
 			sector_t * sec = hw_FakeFlat(seg->backsector, in_area, true);
+			NoteDepSector(seg->backsector);
 
 			// Don't bother with slopes
 			if (sec->ceilingplane.isSlope())  return false;
@@ -337,6 +729,7 @@ bool HWDrawInfo::DoOneSectorUpper(subsector_t * subsec, float Planez, area_t in_
 			if (sec->GetPlaneTexZ(sector_t::ceiling) == Planez)
 			{
 				// If there's a texture abort
+				NoteDepSide(seg->sidedef);
 				auto tex = TexMan.GetGameTexture(seg->sidedef->GetTexture(side_t::top));
 				if (!tex || !tex->isValid()) continue;
 				else return false;
@@ -371,8 +764,8 @@ bool HWDrawInfo::DoOneSectorLower(subsector_t * subsec, float Planez, area_t in_
 		subsector_t * backsub = seg->PartnerSeg->Subsector;
 
 		// already checked?
-		if (backsub->validcount == validcount) continue;
-		backsub->validcount = validcount;
+		if (backsub->validcount == rendervalidcount) continue;
+		backsub->validcount = rendervalidcount;
 
 		if (seg->frontsector != seg->backsector && seg->linedef)
 		{
@@ -380,6 +773,7 @@ bool HWDrawInfo::DoOneSectorLower(subsector_t * subsec, float Planez, area_t in_
 			// we can be sure that render_sector is the real sector!
 
 			sector_t * sec = hw_FakeFlat(seg->backsector, in_area, true);
+			NoteDepSector(seg->backsector);
 
 			// Don't bother with slopes
 			if (sec->floorplane.isSlope())  return false;
@@ -395,6 +789,7 @@ bool HWDrawInfo::DoOneSectorLower(subsector_t * subsec, float Planez, area_t in_
 			if (sec->GetPlaneTexZ(sector_t::floor) == Planez)
 			{
 				// If there's a texture abort
+				NoteDepSide(seg->sidedef);
 				auto tex = TexMan.GetGameTexture(seg->sidedef->GetTexture(side_t::bottom));
 				if (!tex || !tex->isValid()) continue;
 				else return false;
@@ -430,8 +825,8 @@ bool HWDrawInfo::DoFakeBridge(subsector_t * subsec, float Planez, area_t in_area
 		subsector_t * backsub = seg->PartnerSeg->Subsector;
 
 		// already checked?
-		if (backsub->validcount == validcount) continue;
-		backsub->validcount = validcount;
+		if (backsub->validcount == rendervalidcount) continue;
+		backsub->validcount = rendervalidcount;
 
 		if (seg->frontsector != seg->backsector && seg->linedef)
 		{
@@ -439,6 +834,7 @@ bool HWDrawInfo::DoFakeBridge(subsector_t * subsec, float Planez, area_t in_area
 			// we can be sure that render_sector is the real sector!
 
 			sector_t * sec = hw_FakeFlat(seg->backsector, in_area, true);
+			NoteDepSector(seg->backsector);
 
 			// Don't bother with slopes
 			if (sec->floorplane.isSlope())  return false;
@@ -483,8 +879,8 @@ bool HWDrawInfo::DoFakeCeilingBridge(subsector_t * subsec, float Planez, area_t 
 		subsector_t * backsub = seg->PartnerSeg->Subsector;
 
 		// already checked?
-		if (backsub->validcount == validcount) continue;
-		backsub->validcount = validcount;
+		if (backsub->validcount == rendervalidcount) continue;
+		backsub->validcount = rendervalidcount;
 
 		if (seg->frontsector != seg->backsector && seg->linedef)
 		{
@@ -492,6 +888,7 @@ bool HWDrawInfo::DoFakeCeilingBridge(subsector_t * subsec, float Planez, area_t 
 			// we can be sure that render_sector is the real sector!
 
 			sector_t * sec = hw_FakeFlat(seg->backsector, in_area, true);
+			NoteDepSector(seg->backsector);
 
 			// Don't bother with slopes
 			if (sec->ceilingplane.isSlope())  return false;
@@ -523,18 +920,19 @@ bool HWDrawInfo::DoFakeCeilingBridge(subsector_t * subsec, float Planez, area_t 
 //==========================================================================
 void HWDrawInfo::HandleMissingTextures(area_t in_area)
 {
+	if (r_missinghackcache) MissingHackNewPass(Level);
 	for (unsigned int i = 0; i < MissingUpperTextures.Size(); i++)
 	{
 		if (!MissingUpperTextures[i].seg) continue;
 		HandledSubsectors.Clear();
-		validcount++;
+		rendervalidcount++;
 
 		if (MissingUpperTextures[i].Planez > Viewpoint.Pos.Z)
 		{
 			// close the hole only if all neighboring sectors are an exact height match
 			// Otherwise just fill in the missing textures.
-			MissingUpperTextures[i].sub->validcount = validcount;
-			if (DoOneSectorUpper(MissingUpperTextures[i].sub, MissingUpperTextures[i].Planez, in_area))
+			MissingUpperTextures[i].sub->validcount = rendervalidcount;
+			if (CachedMissingSearch(0, MissingUpperTextures[i].sub, MissingUpperTextures[i].Planez))
 			{
 				sector_t * sec = MissingUpperTextures[i].seg->backsector;
 				for (unsigned int j = 0; j < HandledSubsectors.Size(); j++)
@@ -567,7 +965,7 @@ void HWDrawInfo::HandleMissingTextures(area_t in_area)
 		if (!MissingUpperTextures[i].seg->PartnerSeg) continue;
 		subsector_t *backsub = MissingUpperTextures[i].seg->PartnerSeg->Subsector;
 		if (!backsub) continue;
-		validcount++;
+		rendervalidcount++;
 		HandledSubsectors.Clear();
 
 		{
@@ -575,8 +973,8 @@ void HWDrawInfo::HandleMissingTextures(area_t in_area)
 			sector_t * fakesector = hw_FakeFlat(MissingUpperTextures[i].seg->frontsector, in_area, false);
 			float planez = (float)fakesector->GetPlaneTexZ(sector_t::ceiling);
 
-			backsub->validcount = validcount;
-			if (DoFakeCeilingBridge(backsub, planez, in_area))
+			backsub->validcount = rendervalidcount;
+			if (CachedMissingSearch(2, backsub, planez))
 			{
 				for (unsigned int j = 0; j < HandledSubsectors.Size(); j++)
 				{
@@ -593,14 +991,14 @@ void HWDrawInfo::HandleMissingTextures(area_t in_area)
 	{
 		if (!MissingLowerTextures[i].seg) continue;
 		HandledSubsectors.Clear();
-		validcount++;
+		rendervalidcount++;
 
 		if (MissingLowerTextures[i].Planez < Viewpoint.Pos.Z)
 		{
 			// close the hole only if all neighboring sectors are an exact height match
 			// Otherwise just fill in the missing textures.
-			MissingLowerTextures[i].sub->validcount = validcount;
-			if (DoOneSectorLower(MissingLowerTextures[i].sub, MissingLowerTextures[i].Planez, in_area))
+			MissingLowerTextures[i].sub->validcount = rendervalidcount;
+			if (CachedMissingSearch(1, MissingLowerTextures[i].sub, MissingLowerTextures[i].Planez))
 			{
 				sector_t * sec = MissingLowerTextures[i].seg->backsector;
 
@@ -633,7 +1031,7 @@ void HWDrawInfo::HandleMissingTextures(area_t in_area)
 		if (!MissingLowerTextures[i].seg->PartnerSeg) continue;
 		subsector_t *backsub = MissingLowerTextures[i].seg->PartnerSeg->Subsector;
 		if (!backsub) continue;
-		validcount++;
+		rendervalidcount++;
 		HandledSubsectors.Clear();
 
 		{
@@ -641,8 +1039,8 @@ void HWDrawInfo::HandleMissingTextures(area_t in_area)
 			sector_t * fakesector = hw_FakeFlat(MissingLowerTextures[i].seg->frontsector, in_area, false);
 			float planez = (float)fakesector->GetPlaneTexZ(sector_t::floor);
 
-			backsub->validcount = validcount;
-			if (DoFakeBridge(backsub, planez, in_area))
+			backsub->validcount = rendervalidcount;
+			if (CachedMissingSearch(3, backsub, planez))
 			{
 				for (unsigned int j = 0; j < HandledSubsectors.Size(); j++)
 				{
@@ -826,7 +1224,7 @@ void HWDrawInfo::PrepareUnhandledMissingTextures()
 {
 	if (!Level->notexturefill)
 	{
-		validcount++;
+		rendervalidcount++;
 		for (int i = MissingUpperSegs.Size() - 1; i >= 0; i--)
 		{
 			int index = MissingUpperSegs[i].MTI_Index;
@@ -835,8 +1233,8 @@ void HWDrawInfo::PrepareUnhandledMissingTextures()
 			seg_t * seg = MissingUpperSegs[i].seg;
 
 			// already done!
-			if (seg->linedef->validcount == validcount) continue;		// already done
-			seg->linedef->validcount = validcount;
+			if (seg->linedef->validcount == rendervalidcount) continue;		// already done
+			seg->linedef->validcount = rendervalidcount;
 			if (seg->frontsector->GetPlaneTexZ(sector_t::ceiling) < Viewpoint.Pos.Z) continue;	// out of sight
 
 			// FIXME: The check for degenerate subsectors should be more precise
@@ -848,7 +1246,7 @@ void HWDrawInfo::PrepareUnhandledMissingTextures()
 			PrepareUpperGap(seg);
 		}
 
-		validcount++;
+		rendervalidcount++;
 		for (int i = MissingLowerSegs.Size() - 1; i >= 0; i--)
 		{
 			int index = MissingLowerSegs[i].MTI_Index;
@@ -856,8 +1254,8 @@ void HWDrawInfo::PrepareUnhandledMissingTextures()
 
 			seg_t * seg = MissingLowerSegs[i].seg;
 
-			if (seg->linedef->validcount == validcount) continue;		// already done
-			seg->linedef->validcount = validcount;
+			if (seg->linedef->validcount == rendervalidcount) continue;		// already done
+			seg->linedef->validcount = rendervalidcount;
 			if (seg->frontsector->GetPlaneTexZ(sector_t::floor) > Viewpoint.Pos.Z) continue;	// out of sight
 			if (seg->backsector->transdoor) continue;
 			if (seg->backsector->GetTexture(sector_t::floor) == skyflatnum) continue;
@@ -937,7 +1335,7 @@ bool HWDrawInfo::CollectSubsectorsFloor(subsector_t * sub, sector_t * anchor)
 {
 
 	// mark it checked
-	sub->validcount=validcount;
+	sub->validcount=rendervalidcount;
 
 
 	// We must collect any subsector that either is connected to this one with a miniseg
@@ -969,7 +1367,7 @@ bool HWDrawInfo::CollectSubsectorsFloor(subsector_t * sub, sector_t * anchor)
 			// could be an anchor itself.
 			if (!CheckAnchorFloor (backsub)) // must not be an anchor itself!
 			{
-				if (backsub->validcount!=validcount)
+				if (backsub->validcount!=rendervalidcount)
 				{
 					if (!CollectSubsectorsFloor (backsub, anchor)) return false;
 				}
@@ -1039,7 +1437,7 @@ bool HWDrawInfo::CheckAnchorCeiling(subsector_t * sub)
 bool HWDrawInfo::CollectSubsectorsCeiling(subsector_t * sub, sector_t * anchor)
 {
 	// mark it checked
-	sub->validcount=validcount;
+	sub->validcount=rendervalidcount;
 
 
 	// We must collect any subsector that either is connected to this one with a miniseg
@@ -1070,7 +1468,7 @@ bool HWDrawInfo::CollectSubsectorsCeiling(subsector_t * sub, sector_t * anchor)
 			// could be an anchor itself.
 			if (!CheckAnchorCeiling (backsub)) // must not be an anchor itself!
 			{
-				if (backsub->validcount!=validcount)
+				if (backsub->validcount!=rendervalidcount)
 				{
 					if (!CollectSubsectorsCeiling (backsub, anchor)) return false;
 				}
@@ -1114,11 +1512,11 @@ void HWDrawInfo::HandleHackedSubsectors()
 	viewsubsector = Level->PointInRenderSubsector(Viewpoint.Pos);
 
 	// Each subsector may only be processed once in this loop!
-	validcount++;
+	rendervalidcount++;
 	for(unsigned int i=0;i<SubsectorHacks.Size();i++)
 	{
 		subsector_t * sub = SubsectorHacks[i].sub;
-		if (sub->validcount!=validcount && CheckAnchorFloor(sub))
+		if (sub->validcount!=rendervalidcount && CheckAnchorFloor(sub))
 		{
 			// Now collect everything that is connected with this subsector.
 			HandledSubsectors.Clear();
@@ -1138,11 +1536,11 @@ void HWDrawInfo::HandleHackedSubsectors()
 	}
 
 	// Each subsector may only be processed once in this loop!
-	validcount++;
+	rendervalidcount++;
 	for(unsigned int i=0;i<SubsectorHacks.Size();i++)
 	{
 		subsector_t * sub = SubsectorHacks[i].sub;
-		if (sub->validcount!=validcount && CheckAnchorCeiling(sub))
+		if (sub->validcount!=rendervalidcount && CheckAnchorCeiling(sub))
 		{
 			// Now collect everything that is connected with this subsector.
 			HandledSubsectors.Clear();
