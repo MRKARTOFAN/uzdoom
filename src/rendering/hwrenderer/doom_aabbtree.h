@@ -36,4 +36,6 @@ private:
 
 	TArray<int> mapLines;
 	FLevelLocals *Level;
+	uint32_t UpdatedSerial = 0;
+	bool Updated = false;
 };

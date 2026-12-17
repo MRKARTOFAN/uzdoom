@@ -199,7 +199,7 @@ bool P_Teleport (AActor *thing, DVector3 pos, DAngle angle, int flags)
 		angle = thing->Angles.Yaw;
 	}
 	// Spawn teleport fog at source and destination
-	if ((flags & TELF_SOURCEFOG) && !predicting)
+	if ((flags & TELF_SOURCEFOG) && !predicting && !thing->ClosetFlags)
 	{
 		P_SpawnTeleportFog(thing, old, true, true); //Passes the actor through which then pulls the TeleFog metadata types based on properties.
 	}
@@ -251,6 +251,8 @@ bool P_Teleport (AActor *thing, DVector3 pos, DAngle angle, int flags)
 			VMCall(func, params, countof(params), nullptr, 0);
 		}
 	}
+	if (thing->ClosetFlags) P_LeaveCloset(thing);
+	if (player && player->mo == thing && thing->Level->ClosetIslands.Size()) P_PlayerEnteredIsland(thing);
 	return true;
 }
 

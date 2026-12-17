@@ -45,6 +45,7 @@ public:
 	void BeginFrame();
 
 	void SetLightmap(int LMTextureSize, int LMTextureCount, const TArray<uint16_t>& LMTextureData);
+	void CreateBakedAO(int size, int layers);
 
 	VkTextureImage* GetTexture(const PPTextureType& type, PPTexture* tex);
 	VkFormat GetTextureFormat(PPTexture* texture);
@@ -65,6 +66,7 @@ private:
 	void CreateNullTexture();
 	void CreateShadowmap();
 	void CreateLightmap();
+	void CreateLightmapImage(int size, int count, VkFormat format, VkImageUsageFlags usage, std::unique_ptr<VulkanBuffer> stagingBuffer);
 
 	VkPPTexture* GetVkTexture(PPTexture* texture);
 

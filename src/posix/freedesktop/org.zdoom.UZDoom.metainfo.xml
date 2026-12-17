@@ -138,7 +138,6 @@
 				<li>Added missing <code>MinRespawnTics</code> and <code>RespawnDice</code> to Dehacked</li>
 				<li>Added missing support for <code>NoPerPixelLighting</code> to weapon models</li>
 				<li>Added more banner options</li>
-				<li>Allowed <code>-pride</code> to choose specific banner</li>
 				<li>Fixed OOB string access in MODELDEF path parsing</li>
 				<li>Fixed local pickups not working with dehacked items</li>
 				<li>Fixed particle flag <code>SPF_NO_XY_BILLBOARD</code> being ignored</li>

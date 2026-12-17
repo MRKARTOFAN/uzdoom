@@ -37,6 +37,7 @@
 #include "vectors.h"
 
 struct FPortalSceneState;
+struct FBakedAOTrace;
 class FSkyVertexBuffer;
 class IIndexBuffer;
 class IVertexBuffer;
@@ -159,6 +160,7 @@ public:
 	float mSceneClearColor[4]{ 0,0,0,255 };
 
 	int mPipelineNbr = 1;						// Number of HW buffers to pipeline
+	int mPipelineFrameSlot = -1;
 	int mPipelineType = 0;
 
 public:
@@ -242,6 +244,8 @@ public:
 	virtual void BlurScene(float amount) {}
 
 	virtual void InitLightmap(int LMTextureSize, int LMTextureCount, TArray<uint16_t>& LMTextureData) {}
+	virtual bool CreateBakedAO(int size, int layers) { return false; }
+	virtual bool TraceBakedAO(const FBakedAOTrace& trace) { return false; }
 
 	// Interface to hardware rendering resources
 	virtual IVertexBuffer *CreateVertexBuffer() { return nullptr; }

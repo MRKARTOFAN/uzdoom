@@ -37,6 +37,7 @@ class VkDescriptorSetManager;
 class VkRenderPassManager;
 class VkFramebufferManager;
 class VkRaytrace;
+class VkBakedAO;
 class VkRenderState;
 class VkStreamBuffer;
 class VkHardwareDataBuffer;
@@ -52,6 +53,8 @@ class VulkanRenderDevice : public SystemBaseFrameBuffer
 
 public:
 	std::shared_ptr<VulkanDevice> device;
+	bool DescriptorIndexingSupported = false;
+	bool ShaderDrawParametersSupported = false;
 
 	VkCommandBufferManager* GetCommands() { return mCommands.get(); }
 	VkShaderManager *GetShaderManager() { return mShaderManager.get(); }
@@ -77,6 +80,7 @@ public:
 
 	void InitializeState() override;
 	bool CompileNextShader() override;
+	void UpdateShaderSpecialization();
 	void PrecacheMaterial(FMaterial *mat, int translation) override;
 	void UpdatePalette() override;
 	const char* DeviceName() const override;
@@ -85,6 +89,8 @@ public:
 	void StartPrecaching() override;
 	void BeginFrame() override;
 	void InitLightmap(int LMTextureSize, int LMTextureCount, TArray<uint16_t>& LMTextureData) override;
+	bool CreateBakedAO(int size, int layers) override;
+	bool TraceBakedAO(const FBakedAOTrace& trace) override;
 	void BlurScene(float amount) override;
 	void PostProcessScene(bool swscene, int fixedcm, float flash, const std::function<void()> &afterBloomDrawEndScene2D) override;
 	void AmbientOccludeScene(float m5) override;
@@ -132,6 +138,7 @@ private:
 	std::unique_ptr<VkDescriptorSetManager> mDescriptorSetManager;
 	std::unique_ptr<VkRenderPassManager> mRenderPassManager;
 	std::unique_ptr<VkRaytrace> mRaytrace;
+	std::unique_ptr<VkBakedAO> mBakedAO;
 	std::unique_ptr<VkRenderState> mRenderState;
 
 	VkRenderBuffers *mActiveRenderBuffers = nullptr;

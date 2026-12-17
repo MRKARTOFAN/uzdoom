@@ -66,6 +66,9 @@ struct FPolySeg
 	side_t *wall;
 };
 
+// [Karto] Raised after polyobject vertices were written, so readers on another thread never keep a half-moved set.
+extern std::atomic<uint32_t> PolyobjVertexSerial;
+
 //
 // Linked lists of polyobjects
 //
