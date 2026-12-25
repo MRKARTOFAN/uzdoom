@@ -101,6 +101,7 @@ public:
 	virtual void UpdateSounds();
 
 	virtual void MarkStartTime(FISoundChannel*, float startTime);
+	virtual bool IsOutOfRangeSilent();
 	virtual float GetAudibility(FISoundChannel*);
 
 

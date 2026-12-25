@@ -71,11 +71,11 @@ void VkRenderBuffers::BeginFrame(int width, int height, int sceneWidth, int scen
 		fb->GetRenderPassManager()->RenderBuffersReset();
 	}
 
-	if (width != mWidth || height != mHeight)
-		CreatePipeline(width, height);
-
 	if (width != mWidth || height != mHeight || mSamples != samples)
+	{
+		CreatePipeline(width, height);
 		CreateScene(width, height, samples);
+	}
 
 	mWidth = width;
 	mHeight = height;
@@ -274,7 +274,9 @@ VulkanFramebuffer* VkRenderBuffers::GetOutput(VkPPRenderPassSetup* passSetup, co
 		view = tex->View->view;
 		w = tex->Image->width;
 		h = tex->Image->height;
-		framebufferptr = &tex->PPFramebuffer;
+		VulkanImageView* depth = stencilTest == WhichDepthStencil::Scene ? fb->GetBuffers()->SceneDepthStencil.View.get() :
+			stencilTest == WhichDepthStencil::Pipeline ? fb->GetBuffers()->PipelineDepthStencil.View.get() : nullptr;
+		framebufferptr = &tex->PPFramebuffers[depth];
 	}
 	else
 	{

@@ -159,8 +159,12 @@ int GetSpacing(const DListMenuDescriptor &desc)
 	return desc.mLinespacing;
 }
 
+// [Karto] Menu scripts may read game objects; a tic that is already running has to finish first.
+void TicWorkerWaitForPlayAccess();
+
 bool M_SetSpecialMenu(FName& menu, int param)
 {
+	TicWorkerWaitForPlayAccess();
 	// some menus need some special treatment
 	switch (menu.GetIndex())
 	{
@@ -334,6 +338,7 @@ bool M_SetSpecialMenu(FName& menu, int param)
 
 void OnMenuOpen(bool makeSound)
 {
+	TicWorkerWaitForPlayAccess();
 	if (hud_toggled)
 		D_ToggleHud();
 

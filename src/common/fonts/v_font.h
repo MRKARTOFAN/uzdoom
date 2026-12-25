@@ -24,6 +24,9 @@
 
 #pragma once
 
+#include <memory>
+#include <span>
+
 #include "filesystem.h"
 #include "vectors.h"
 #include "palentry.h"
@@ -106,7 +109,7 @@ public:
 	      int fdlump, int spacewidth = -1, bool notranslate = false, bool iwadonly = false, bool doomtemplate = false,
 	      GlyphSet *baseGlpyphs = nullptr);
 	FFont(int lump, FName nm = NAME_None);
-	explicit FFont(const char *fontname, Trex::Atlas* fontAtlas, const int supersampleScale);
+	explicit FFont(const char *fontname, std::span<const uint8_t> fontData, const Trex::Font& font, const int supersampleScale);
 	virtual ~FFont ();
 
 	virtual FGameTexture *GetChar (int code, int translation, int *const width) const;
@@ -185,28 +188,18 @@ public:
 
 	inline bool IsValidDynamicFont() const
 	{
-		return Type == EFontType::Dynamic && DynamicFontAtlas && DynamicFontAtlasTexture;
+		return Type == EFontType::Dynamic && DynamicFont;
 	}
 
-	inline Trex::Atlas *GetDynamicFontAtlas() const
-	{
-		return DynamicFontAtlas;
-	}
-
-	inline FGameTexture* GetDynamicFontAtlasTexture() const
-	{
-		return DynamicFontAtlasTexture;
-	}
+	Trex::Atlas *GetDynamicFontAtlas() const;
+	FGameTexture* GetDynamicFontAtlasTexture() const;
 
 	inline double GetInvSupersampleScale() const
 	{
 		return InvSupersampleFactor;
 	}
 
-	inline Trex::TextShaper* GetDynamicTextShaper() const
-	{
-		return DynamicTextShaper;
-	}
+	Trex::TextShaper* GetDynamicTextShaper() const;
 
 	FFont *GetDynamicFontFallbackForChar32(char32_t srcChar) const;
 
@@ -270,9 +263,7 @@ protected:
 	FFont *Next;
 
 	//DYNAMIC FONTS
-	Trex::Atlas *DynamicFontAtlas = nullptr;
-	Trex::TextShaper *DynamicTextShaper             = nullptr;
-	FGameTexture *DynamicFontAtlasTexture = nullptr;
+	std::shared_ptr<struct FDynamicFont> DynamicFont;
 	double        InvSupersampleFactor          = 1.0 / 3.0;
 	//DYNAMIC FONTS
 

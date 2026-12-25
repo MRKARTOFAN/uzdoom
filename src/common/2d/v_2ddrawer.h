@@ -217,6 +217,7 @@ public:
 	int Width, Height;
 	bool isIn2D = false;
 	bool locked = false;	// prevents clearing of the data so it can be reused multiple times (useful for screen fades)
+	bool breakBatch = false;
 	float screenFade = 1.f;
 	DVector2 offset;
 	DMatrix3x3 transform;
@@ -225,6 +226,7 @@ public:
 	int cliptop = -1, clipleft = -1, clipwidth = -1, clipheight = -1;
 
 	int AddCommand(RenderCommand *data);
+	void BreakBatch() { breakBatch = true; }
 	void AddIndices(int firstvert, int count, ...);
 private:
 	void AddIndices(int firstvert, TArray<int> &v);

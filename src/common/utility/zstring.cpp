@@ -72,7 +72,7 @@ FNullStringData FString::NullString =
 {
 	0,			// Length of string
 	2,			// Size of character buffer
-	2,			// RefCount; it must never be modified, so keep it above 1 user at all times
+	FStringData::StaticRefs,
 	"\0"
 };
 
@@ -1561,7 +1561,7 @@ FStringData *FStringData::Alloc (size_t strlen)
 	}
 	block->Len = 0;
 	block->AllocLen = (unsigned int)strlen - sizeof(FStringData) - 1;
-	block->RefCount = 1;
+	block->RefCount.store(1, std::memory_order_relaxed);
 	return block;
 }
 
@@ -1587,7 +1587,7 @@ FStringData *FStringData::Realloc (size_t newstrlen)
 
 void FStringData::Dealloc ()
 {
-	assert (RefCount <= 0);
+	assert (RefCount <= 1);
 
 #ifdef _WIN32
 	HeapFree (StringHeap, 0, this);

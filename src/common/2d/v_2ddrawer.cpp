@@ -211,7 +211,9 @@ DEFINE_ACTION_FUNCTION_NATIVE(DShape2D, PushTriangle, Shape2D_PushTriangle)
 int F2DDrawer::AddCommand(RenderCommand *data)
 {
 	data->mScreenFade = screenFade;
-	if (mData.Size() > 0 && data->isCompatible(mData.Last()))
+	const bool canMerge = !breakBatch;
+	breakBatch = false;
+	if (canMerge && mData.Size() > 0 && data->isCompatible(mData.Last()))
 	{
 		// Merge with the last command.
 		mData.Last().mIndexCount += data->mIndexCount;
@@ -734,8 +736,8 @@ void F2DDrawer::AddPoly(FGameTexture *texture, FVector2 *points, int npoints,
 
 	bool dorotate = rotation != nullAngle;
 
-	float cosrot = (float)cos(rotation.Radians());
-	float sinrot = (float)sin(rotation.Radians());
+	float cosrot = dorotate ? (float)cos(rotation.Radians()) : 1.f;
+	float sinrot = dorotate ? (float)sin(rotation.Radians()) : 0.f;
 
 	float uscale = float(1.f / (texture->GetDisplayWidth() * scalex));
 	float vscale = float(1.f / (texture->GetDisplayHeight() * scaley));
@@ -761,9 +763,12 @@ void F2DDrawer::AddPoly(FGameTexture *texture, FVector2 *points, int npoints,
 	if (indices == nullptr || indexcount == 0)
 	{
 		poly.mIndexCount += (npoints - 2) * 3;
-		for (int i = 2; i < npoints; ++i)
+		int addr = mIndices.Reserve((npoints - 2) * 3);
+		for (int i = 2; i < npoints; ++i, addr += 3)
 		{
-			AddIndices(poly.mVertIndex, 3, 0, i - 1, i);
+			mIndices[addr] = poly.mVertIndex;
+			mIndices[addr + 1] = poly.mVertIndex + i - 1;
+			mIndices[addr + 2] = poly.mVertIndex + i;
 		}
 	}
 	else

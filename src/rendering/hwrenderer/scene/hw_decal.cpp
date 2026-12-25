@@ -427,19 +427,15 @@ void HWWall::ProcessDecal(HWDrawInfo *di, DBaseDecal *decal, const FVector3 &nor
 //
 //==========================================================================
 
-void HWWall::ProcessDecals(HWDrawInfo *di)
+void HWWall::ProcessDecals(HWDrawInfo *di, DBaseDecal *decal)
 {
-	if (seg->sidedef != nullptr)
+	if (seg->sidedef != nullptr && decal)
 	{
-		DBaseDecal *decal = seg->sidedef->AttachedDecals;
-		if (decal)
+		auto normal = glseg.Normal();	// calculate the normal only once per wall because it requires a square root.
+		while (decal)
 		{
-			auto normal = glseg.Normal();	// calculate the normal only once per wall because it requires a square root.
-			while (decal)
-			{
-				ProcessDecal(di, decal, normal);
-				decal = decal->WallNext;
-			}
+			ProcessDecal(di, decal, normal);
+			decal = decal->WallNext;
 		}
 	}
 }

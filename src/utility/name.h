@@ -28,6 +28,9 @@
 #include "zstring.h"
 
 #include "absl/container/flat_hash_map.h"
+#include <atomic>
+#include <memory>
+#include <shared_mutex>
 
 enum ENamedName
 {
@@ -64,7 +67,7 @@ public:
  //   ~FName () {}	// Names can be added but never removed.
 
 	int GetIndex() const { return Index; }
-	const char *GetChars() const { return NameManager::Instance().NameToString[Index].c_str(); }
+	const char *GetChars() const { return NameManager::Instance().Text(Index).c_str(); }
 
 	FName &operator = (const char *text) { Index = NameManager::Instance().FindName (text, false); return *this; }
 	FName& operator = (const FString& text) { Index = NameManager::Instance().FindName(text.GetChars(), text.Len(), false); return *this; }
@@ -98,9 +101,14 @@ protected:
 
 	struct NameManager
 	{
+		// [Karto] The tic worker adds names while the main thread reads them, so a stored name never moves and the map is locked.
+		static constexpr int ChunkBits = 10;
+		std::shared_mutex Lock;
 		absl::flat_hash_map<std::string, int> StringToName;
-		std::vector<std::string> NameToString;
-		int NumNames = 0;
+		std::unique_ptr<std::string[]> Chunks[8192];
+		std::atomic<int> NumNames{ 0 };
+
+		const std::string& Text(int index) const { return Chunks[index >> ChunkBits][index & ((1 << ChunkBits) - 1)]; }
 
 		static NameManager& Instance();
 		NameManager(NameManager const&) = delete;

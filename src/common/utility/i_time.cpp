@@ -27,6 +27,14 @@
 #include <assert.h>
 #include "i_time.h"
 #include "vm.h"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+#endif
 
 //==========================================================================
 //
@@ -259,4 +267,20 @@ DEFINE_ACTION_FUNCTION_NATIVE(DObject, GetPhysicsTimeStep, GetPhysicsTimeStep)
 {
 	PARAM_PROLOGUE;
 	ACTION_RETURN_FLOAT(GetPhysicsTimeStep());
+}
+
+void I_SleepNS(uint64_t ns)
+{
+#ifdef _WIN32
+	// [Karto] Sleep rounds up to whole timer ticks, which is most of a frame at a few hundred fps.
+	static const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+	LARGE_INTEGER due;
+	due.QuadPart = -int64_t(ns / 100);
+	if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+	{
+		WaitForSingleObject(timer, INFINITE);
+		return;
+	}
+#endif
+	std::this_thread::sleep_for(std::chrono::nanoseconds(ns));
 }

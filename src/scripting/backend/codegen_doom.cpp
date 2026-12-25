@@ -334,6 +334,17 @@ static FxExpression *ResolveForDefault(FxIdentifier *expr, FxExpression*& object
 //
 //==========================================================================
 
+static bool IsRenderEvent(PType* type)
+{
+	if (type != nullptr && type->isPointer()) type = type->toPointer()->PointedType;
+	return type != nullptr && type->isStruct() && static_cast<PStruct*>(type)->TypeName == FName("RenderEvent");
+}
+
+static void MarkReadsFrameView(FCompileContext &ctx)
+{
+	if (ctx.Class != nullptr && ctx.Class->isClass()) static_cast<PClassType*>(ctx.Class)->Descriptor->bReadsFrameView = true;
+}
+
 FxExpression* CheckForMemberDefault(FxStructMember *func, FCompileContext &ctx)
 {
 	auto& membervar = func->membervar;
@@ -354,6 +365,7 @@ FxExpression* CheckForMemberDefault(FxStructMember *func, FCompileContext &ctx)
 		delete func;
 		return x->Resolve(ctx);
 	}
+	if (membervar->SymbolName != FName("HudState") && membervar->SymbolName != FName("Camera") && IsRenderEvent(classx->ValueType)) MarkReadsFrameView(ctx);
 	return func;
 }
 
@@ -408,6 +420,15 @@ static bool AJumpProcessing(FxVMFunctionCall *func, FCompileContext &ctx)
 				return false;
 			}
 		}
+	}
+	// [Karto] A helper of another class that takes the event may read the view (projection libraries); the caller cannot tell.
+	const auto owner = func->Function->OwningClass;
+	const bool inherited = owner != nullptr && owner->isClass() && ctx.Class != nullptr && ctx.Class->isClass() &&
+		static_cast<PClassType*>(ctx.Class)->Descriptor->IsDescendantOf(static_cast<PClassType*>(owner)->Descriptor);
+	if (!inherited)
+	{
+		for (auto type : func->Function->Variants[0].Proto->ArgumentTypes)
+			if (IsRenderEvent(type)) MarkReadsFrameView(ctx);
 	}
 	return true;
 }

@@ -50,6 +50,8 @@ struct HWViewpointUniforms
 	float mThickFogDistance = -1.f;
 	float mThickFogMultiplier = 30.f;
 
+	float mExtraLight = 0.f;	// [Karto] 8 and more: full-bright powerup, 16: one that keeps the fog (world mode)
+
 	void CalcDependencies()
 	{
 		NormalViewMatrix.computeNormalMatrix(ViewMatrix);

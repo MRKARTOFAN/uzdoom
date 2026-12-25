@@ -101,6 +101,7 @@ public:
 	bool				 bSealed = false;
 	bool				 bFinal = false;
 	bool				 bOptional = false;
+	bool				 bReadsFrameView = false;
 	TArray<VMFunction*>	 Virtuals;	// virtual function table
 	TArray<FTypeAndOffset> MetaInits;
 	TArray<FTypeAndOffset> SpecialInits;

@@ -887,6 +887,8 @@ bool FPolyObj::MovePolyobj (const DVector2 &pos, bool force)
 	return true;
 }
 
+std::atomic<uint32_t> PolyobjVertexSerial{ 0 };
+
 //==========================================================================
 //
 // DoMovePolyobj
@@ -900,6 +902,7 @@ void FPolyObj::DoMovePolyobj (const DVector2 &pos)
 		Vertices[i]->set(Vertices[i]->fX() + pos.X, Vertices[i]->fY() + pos.Y);
 		PrevPts[i].pos += pos;
 	}
+	++PolyobjVertexSerial;
 	for (unsigned i = 0; i < Linedefs.Size(); i++)
 	{
 		Linedefs[i]->bbox[BOXTOP] += pos.Y;
@@ -949,6 +952,7 @@ bool FPolyObj::RotatePolyobj (DAngle angle, bool fromsave)
 		RotatePt(an, torot.pos, StartSpot.pos);
 		Vertices[i]->set(torot.pos.X, torot.pos.Y);
 	}
+	++PolyobjVertexSerial;
 	blocked = false;
 	validcount++;
 	UpdateBBox();
@@ -969,6 +973,7 @@ bool FPolyObj::RotatePolyobj (DAngle angle, bool fromsave)
 			{
 				Vertices[i]->set(PrevPts[i].pos.X, PrevPts[i].pos.Y);
 			}
+			++PolyobjVertexSerial;
 			UpdateBBox();
 			LinkPolyobj();
 			return false;

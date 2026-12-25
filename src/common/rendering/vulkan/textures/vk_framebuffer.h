@@ -24,7 +24,11 @@
 
 #include "zvulkan/vulkanobjects.h"
 #include <array>
+#include <condition_variable>
+#include <exception>
 #include <map>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 class VulkanRenderDevice;
@@ -39,13 +43,17 @@ public:
 
 	void AcquireImage();
 	void QueuePresent();
+	void FinishPresent();
 
 	std::map<int, std::unique_ptr<VulkanFramebuffer>> Framebuffers;
 
 	std::shared_ptr<VulkanSwapChain> SwapChain;
 	int PresentImageIndex = -1;
 
-	std::unique_ptr<VulkanSemaphore> SwapChainImageAvailableSemaphore;
+	// [Karto] One per frame in flight: an acquire may not signal a semaphore whose wait from the parked frame is still pending.
+	std::unique_ptr<VulkanSemaphore> SwapChainImageAvailableSemaphore[2];
+	int AcquireSlot = 0;
+	VulkanSemaphore* GetImageAvailableSemaphore() const { return SwapChainImageAvailableSemaphore[AcquireSlot].get(); }
 	std::vector<std::unique_ptr<VulkanSemaphore>> RenderFinishedSemaphores;
 
 private:
@@ -55,4 +63,14 @@ private:
 	bool CurrentVSync = false;
 	bool CurrentHdr = false;
 	bool CurrentExclusiveFullscreen = false;
+
+	void PresentLoop();
+
+	std::thread PresentThread;
+	std::mutex PresentMutex;
+	std::condition_variable PresentWake, PresentDone;
+	std::exception_ptr PresentError;
+	int PresentJob = -1;
+	bool PresentStop = false;
+	bool PresentPending = false;	// [Karto] main thread only
 };

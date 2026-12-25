@@ -216,9 +216,20 @@ public:
 	std::string text; // the file contents - or include error message if name is empty
 };
 
+class ShaderSpirvCache
+{
+public:
+	virtual ~ShaderSpirvCache() = default;
+	virtual std::string Key(int stage, bool vulkan12, const std::vector<std::pair<std::string, std::string>>& sources) = 0;
+	virtual bool Find(const std::string& key, std::vector<unsigned int>& spirv) = 0;
+	virtual void Add(const std::string& key, const std::vector<unsigned int>& spirv) = 0;
+};
+
 class ShaderBuilder
 {
 public:
+	static inline ShaderSpirvCache* Cache = nullptr;
+
 	ShaderBuilder();
 
 	static void Init();
@@ -235,7 +246,10 @@ public:
 	std::unique_ptr<VulkanShader> Create(const char *shadername, VulkanDevice *device);
 
 private:
+	std::vector<unsigned int> Compile(VulkanDevice* device);
+
 	std::vector<std::pair<std::string, std::string>> sources;
+	bool included = false;
 	std::function<ShaderIncludeResult(std::string headerName, std::string includerName, size_t inclusionDepth)> onIncludeSystem;
 	std::function<ShaderIncludeResult(std::string headerName, std::string includerName, size_t inclusionDepth)> onIncludeLocal;
 	int stage = 0;

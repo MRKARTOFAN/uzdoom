@@ -29,7 +29,12 @@
 static std::mutex atomic_lock;
 fluid_mutex_t _atomic_lock = &atomic_lock;
 
-static thread_local std::map<fluid_private_t, void *> private_data;
+// [Karto] Built on first use: at namespace scope every new thread allocates it, and Windows can start a thread before the CRT heap exists.
+static std::map<fluid_private_t, void *> &private_data()
+{
+    static thread_local std::map<fluid_private_t, void *> data;
+    return data;
+}
 
 
 void fluid_msleep(unsigned int msecs)
@@ -250,17 +255,17 @@ void _fluid_private_init(fluid_private_t *priv)
 
 void fluid_private_free(fluid_private_t priv)
 {
-    private_data.erase(priv);
+    private_data().erase(priv);
 }
 
 void *fluid_private_get(fluid_private_t priv)
 {
-    return private_data[priv];
+    return private_data()[priv];
 }
 
 void fluid_private_set(fluid_private_t priv, void *value)
 {
-    private_data[priv] = value;
+    private_data()[priv] = value;
 }
 
 #if HAVE_CXX_FILESYSTEM

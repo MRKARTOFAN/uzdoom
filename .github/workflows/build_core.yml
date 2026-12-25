@@ -252,6 +252,8 @@ jobs:
         build-type: RelWithDebInfo
         pre-release: false
         add-to-environment: true
+        # [Karto] The cache key ignores the container, so an ubuntu:latest build of SDL leaked into the debian:oldstable AppImage and raised its glibc floor.
+        discriminator: ${{ inputs.os_image }}
 
     - name: Build
       env:
@@ -315,9 +317,9 @@ jobs:
             echo "skipping $1"
             return
           fi
-          f=$(unzip -l "$1" | awk -v pattern="$2" '$0 ~ pattern {print $NF; exit}')
+          f=$(7z l -ba -slt "$1" | tr -d '\r' | sed -n 's/^Path = //p' | tr '\\' '/' | grep -E "$2" | head -n1)
           echo "$1: $f"
-          unzip -j "$1" "$f" -d package
+          7z e -y "$1" "$f" -opackage
         }
         unzip_to_package oalsoft.zip 'bin/Win64/soft_oal.dll$'
         unzip_to_package sndfile.zip 'bin/sndfile.dll$'

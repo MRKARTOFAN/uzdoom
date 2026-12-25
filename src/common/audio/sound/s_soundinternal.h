@@ -213,6 +213,7 @@ protected:
 
 	FSoundChan* Channels = nullptr;
 	FSoundChan* FreeChannels = nullptr;
+	void PurgeSourceIndex();
 
 	// the complete set of sound effects
 	TArray<sfxinfo_t> S_sfx;
@@ -240,6 +241,7 @@ private:
 
 	// Checks if a copy of this sound is already playing.
 	bool CheckSingular(FSoundID sound_id);
+	bool IsSilentLoop(EChanFlags flags, const FRolloffInfo *rolloff, float distscale, const FVector3 &pos);
 	virtual TArray<uint8_t> ReadSound(int lumpnum) = 0;
 
 protected:
@@ -295,6 +297,9 @@ public:
 	void SetVolume(FSoundChan* chan, float vol);
 
 	FSoundChan* GetChannel(void* syschan);
+	void NoteChannelSource(FSoundChan* chan);
+	void NoteChannelSound(FSoundChan* chan);
+	void FlushDeferredStarts();
 	void RestoreEvictedChannels();
 	void CalcPosVel(FSoundChan* chan, FVector3* pos, FVector3* vel);
 

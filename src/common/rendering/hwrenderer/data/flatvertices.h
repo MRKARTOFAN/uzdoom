@@ -28,9 +28,12 @@
 #include "hwrenderer/data/buffers.h"
 #include <atomic>
 #include <mutex>
+#include <memory>
 
 class FRenderState;
 struct secplane_t;
+struct sector_t;
+class FWallVertexCache;
 
 struct FFlatVertex
 {
@@ -96,9 +99,23 @@ public:
 	unsigned int mNumReserved;
 
 	unsigned int mMapStart;
+	static const unsigned int CAPTURE_SCRATCH_SIZE = 65536;
+	TArray<FFlatVertex> CaptureScratch;
+	unsigned int CaptureBase = 0;
+	bool Capturing = false;
+	std::unique_ptr<IVertexBuffer> RetainedFlatIDBuffer;
+	uint64_t RetainedFlatSetupNS = 0;
+	uint64_t RetainedFlatMetadataBytes = 0;
 
 	static const unsigned int BUFFER_SIZE = 2000000;
-	static const unsigned int BUFFER_SIZE_TO_USE = BUFFER_SIZE-500;
+	static const unsigned int RESIDENT_COUNT = 131072;
+	static const unsigned int MIN_FRAME_VERTICES = 524288;
+	unsigned BufferVertices = BUFFER_SIZE;
+	// [Karto] Two owners share the resident vertices: plane fills grow up from the start, sky walls down from the end.
+	unsigned ResidentStart = 0, ResidentEnd = 0;
+	unsigned ResidentLow = 0, ResidentHigh = 0;
+	static inline unsigned GenerationCounter = 0;
+	unsigned Generation = ++GenerationCounter;
 
 public:
 	enum
@@ -122,11 +139,27 @@ public:
 	}
 
 	void Copy(int start, int count);
+	void SetMapVertices(unsigned count);
+	void GrowIfNeeded();
 
 	FFlatVertex *GetBuffer(int index) const
 	{
+		if (Capturing && unsigned(index) >= CaptureBase && unsigned(index) - CaptureBase < CAPTURE_SCRATCH_SIZE)
+			return const_cast<FFlatVertex*>(&CaptureScratch[unsigned(index) - CaptureBase]);
 		FFlatVertex *ff = (FFlatVertex*)mVertexBuffer->Memory();
 		return &ff[index];
+	}
+
+	void BeginCaptureScratch()
+	{
+		if (CaptureScratch.Size() < CAPTURE_SCRATCH_SIZE) CaptureScratch.Resize(CAPTURE_SCRATCH_SIZE);
+		CaptureBase = mCurIndex;
+		Capturing = true;
+	}
+
+	void EndCaptureScratch()
+	{
+		Capturing = false;
 	}
 
 	FFlatVertex *GetBuffer() const
@@ -135,10 +168,14 @@ public:
 	}
 
 	std::pair<FFlatVertex *, unsigned int> AllocVertices(unsigned int count);
+	IVertexBuffer *CacheWallVertices(const void *side, uint8_t part, const FFlatVertex *vertices, unsigned &index, bool verify);
+	IVertexBuffer* RetainPreparedWallVertices(const FFlatVertex* vertices, unsigned& index);
+	void ClearWallVertexCache();
+	void EnsureRetainedFlatIDs(TArray<sector_t>& sectors);
 
 	void Reset()
 	{
-		mCurIndex = mIndex;
+		mCurIndex = ResidentEnd;
 	}
 
 	void NextPipelineBuffer()
@@ -146,6 +183,12 @@ public:
 		mPipelinePos++;
 		mPipelinePos %= mPipelineNbr;
 
+		mVertexBuffer = mVertexBufferPipeline[mPipelinePos];
+	}
+
+	void SelectPipelineBuffer(int slot)
+	{
+		mPipelinePos = slot % mPipelineNbr;
 		mVertexBuffer = mVertexBufferPipeline[mPipelinePos];
 	}
 
@@ -175,6 +218,13 @@ public:
 	{
 		return mPipelinePos;
 	}
+
+private:
+	void Reallocate(unsigned vertices);
+	std::unique_ptr<FWallVertexCache> WallVertexCache;
+	std::unique_ptr<IVertexBuffer> WallVertexBuffer;
+	std::unique_ptr<IVertexBuffer> PreparedWallVertexBuffer;
+	unsigned PreparedWallSlots = 0;
 };
 
 #endif

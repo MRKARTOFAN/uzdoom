@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -57,7 +58,7 @@ struct FStringData
 {
 	unsigned int Len;		// Length of string, excluding terminating null
 	unsigned int AllocLen;	// Amount of memory allocated for string
-	int RefCount;			// < 0 means it's locked
+	std::atomic<int> RefCount;	// < 0 means it's locked
 	// char StrData[xxx];
 
 	char *Chars()
@@ -70,6 +71,9 @@ struct FStringData
 		return (const char *)(this + 1);
 	}
 
+	// [Karto] Atomic because the tic worker and the main thread copy the same strings.
+	static constexpr int StaticRefs = 0x7fffffff;
+
 	char *AddRef()
 	{
 		if (RefCount < 0)
@@ -78,16 +82,18 @@ struct FStringData
 		}
 		else
 		{
-			RefCount++;
+			if (RefCount != StaticRefs) RefCount.fetch_add(1, std::memory_order_relaxed);
 			return (char *)(this + 1);
 		}
 	}
 
 	void Release()
 	{
-		assert (RefCount != 0);
+		const int refs = RefCount.load(std::memory_order_acquire);
+		assert (refs != 0);
 
-		if (--RefCount <= 0)
+		if (refs == StaticRefs) return;
+		if (refs <= 1 || RefCount.fetch_sub(1, std::memory_order_acq_rel) <= 1)
 		{
 			Dealloc();
 		}
@@ -104,7 +110,7 @@ struct FNullStringData
 {
 	unsigned int Len;
 	unsigned int AllocLen;
-	int RefCount;
+	std::atomic<int> RefCount;
 	char Nothing[2];
 };
 
@@ -392,7 +398,6 @@ protected:
 
 	void ResetToNull()
 	{
-		NullString.RefCount++;
 		Chars = &NullString.Nothing[0];
 	}
 

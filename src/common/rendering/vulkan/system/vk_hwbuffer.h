@@ -60,6 +60,7 @@ public:
 	std::unique_ptr<VulkanBuffer> mBuffer;
 	std::unique_ptr<VulkanBuffer> mStaging;
 	bool mPersistent = false;
+	bool mDeviceLocal = false;
 	TArray<uint8_t> mStaticUpload;
 };
 

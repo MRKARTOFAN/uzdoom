@@ -491,10 +491,29 @@ public:
 	TArray<seg_t *> segbuffer;	// contains the seg links for the sidedefs.
 	TArray<seg_t> segs;
 	TArray<subsector_t> subsectors;
+	int IslandCount = 0;
+	TArray<uint8_t> ClosetIslands;
+	bool SightIslands = false;
 	TArray<node_t> nodes;
 	TArray<subsector_t> gamesubsectors;
 	TArray<node_t> gamenodes;
 	node_t *headgamenode;
+
+	// [Karto] Per map square, the deepest node that every point of the square reaches.
+	struct FNodeGrid
+	{
+		fixed_t X = 0, Y = 0;
+		unsigned Shift = 0, Width = 0, Height = 0;
+		TArray<void*> Start;
+
+		void* Find(fixed_t x, fixed_t y, node_t* head) const
+		{
+			const unsigned cx = (unsigned(x) - unsigned(X)) >> Shift, cy = (unsigned(y) - unsigned(Y)) >> Shift;
+			return cx < Width && cy < Height ? Start[cy * Width + cx] : head;
+		}
+	};
+	FNodeGrid RenderNodeGrid, GameNodeGrid;
+	void BuildNodeGrids();
 	TArray<uint8_t> rejectmatrix;
 	TArray<zone_t>	Zones;
 	TArray<FPolyObj> Polyobjects;
@@ -737,7 +756,7 @@ public:
 	uint32_t			InactiveParticles;
 	TArray<particle_t>	Particles;
 	TArray<uint16_t>	ParticlesInSubsec;
-	FThinkerCollection Thinkers;
+	FThinkerCollection Thinkers { true };
 	FThinkerCollection ClientSideThinkers;
 	TArray<DThinker*> TravellingThinkers;
 
@@ -772,6 +791,15 @@ public:
 
 	int                LocalWorldTimer = 0;	// For client-sided actions that are still bound to world processing.
 	int                LocalTimer = 0;		// For client-sided actions independent of any world state.
+	// [Karto] Actors that may need the end-of-tic light/effect pass. Not saved: invalid after a load, then the pass walks every actor.
+	TArray<TObjPtr<AActor*>> RecreateCandidates;
+	uint32_t RecreateSerial = 1;
+	bool RecreateListValid = false;
+	bool RecreateTicked = false;
+	// [Karto] Candidates of the last ticked pass for the client passes after it; dropped so it never outlives a GC step.
+	TArray<TObjPtr<AActor*>> RecreateReplay;
+	uint32_t RecreateReplaySerial = 0;
+	bool RecreateReplayValid = false;
 
 	FDynamicLight *lights;
 	DVisualThinker* VisualThinkerHead = nullptr;

@@ -174,7 +174,6 @@ FFont *FontFromTTF(const FileSys::FolderEntry &f)
 	{
 		FileSys::FileData data      = fileSystem.ReadFileFullName(f.name);
 		FString           shortName = fileSystem.GetShortName(f.lumpnum).String;
-		Trex::Charset UZDoomCharSet = Trex::Charset::Full();
 
 		Trex::Font TrexFont = Trex::Font(std::span<const uint8_t>(data.bytes(), data.size()));
 		auto       flags      = TrexFont.face->face_flags;
@@ -185,11 +184,7 @@ FFont *FontFromTTF(const FileSys::FolderEntry &f)
 		}
 
 		const int    supersampleScale  = *font_supersamplescale;
-		Trex::Atlas *atlas =
-			new Trex::Atlas(std::span<const uint8_t>(data.bytes(), data.size()), 16 * supersampleScale,
-		                    UZDoomCharSet, Trex::RenderMode::DEFAULT);
-
-		return new FFont(shortName.GetChars(), atlas, supersampleScale);
+		return new FFont(shortName.GetChars(), std::span<const uint8_t>(data.bytes(), data.size()), TrexFont, supersampleScale);
 	}
 	return nullptr;
 }

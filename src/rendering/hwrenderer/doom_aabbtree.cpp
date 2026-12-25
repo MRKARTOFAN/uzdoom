@@ -17,6 +17,7 @@
 
 #include "doom_aabbtree.h"
 #include "g_levellocals.h"
+#include "po_man.h"
 
 using namespace hwrenderer;
 
@@ -39,7 +40,7 @@ DoomLevelAABBTree::DoomLevelAABBTree(FLevelLocals *lev)
 	int staticroot = nodes.Size() - 1;
 
 	dynamicStartNode = nodes.Size();
-	dynamicStartLine = treelines.Size();
+	dynamicStartLine = mapLines.Size();
 
 	// Create the dynamic subtree
 	if (GenerateTree(&centroids[0], true))
@@ -108,6 +109,10 @@ bool DoomLevelAABBTree::GenerateTree(const FVector2 *centroids, bool dynamicsubt
 
 bool DoomLevelAABBTree::Update()
 {
+	const uint32_t serial = PolyobjVertexSerial;
+	if (Updated && serial == UpdatedSerial) return false;
+	Updated = true;
+	UpdatedSerial = serial;
 	bool modified = false;
 	for (unsigned int i = dynamicStartLine; i < mapLines.Size(); i++)
 	{

@@ -44,6 +44,10 @@
 
 #include "i_time.h"
 #include "g_levellocals.h"
+#include "hw_clock.h"
+
+struct FLevelLocals;
+int WorldModeFrameTimer(FLevelLocals* level);
 
 EXTERN_CVAR(Int, gl_dither_bpc)
 
@@ -82,7 +86,8 @@ void VkPostprocess::PostProcessScene(int fixedcm, float flash, const std::functi
 
 	renderstate.TimeDelta = static_cast<float>(GetDeltaTime());
 	renderstate.Time = static_cast<float>(fb->FrameTime / 1000.0);
-	renderstate.TimeGame = static_cast<float>(primaryLevel->LocalWorldTimer / (double)GameTicRate);
+	// [Karto] Shader game time follows the tic that frames draw, which can lag the simulation.
+	renderstate.TimeGame = static_cast<float>(WorldModeFrameTimer(primaryLevel) / (double)GameTicRate);
 
 	// Upload automatic uniforms to buffer
 	struct AutomaticUniforms {
@@ -101,10 +106,21 @@ void VkPostprocess::PostProcessScene(int fixedcm, float flash, const std::functi
 	memcpy(data, &autoUniforms, sizeof(autoUniforms));
 	AutomaticUniformsBuffer->Unmap();
 
+	const bool profileStages = IsGPUProfilingEnabled();
+	if (profileStages) fb->GetCommands()->PushGroup("pp_pass1");
 	hw_postprocess.Pass1(&renderstate, fixedcm, sceneWidth, sceneHeight);
 	SetActiveRenderTarget();
+	if (profileStages) fb->GetCommands()->PopGroup();
 	afterBloomDrawEndScene2D();
+	if (profileStages) fb->GetCommands()->PushGroup("pp_pass2");
 	hw_postprocess.Pass2(&renderstate, fixedcm, flash, sceneWidth, sceneHeight);
+	if (profileStages) fb->GetCommands()->PopGroup();
+}
+
+void VkPostprocess::PrepareSceneInput()
+{
+	fb->GetRenderState()->EndRenderPass();
+	mCurrentPipelineImage = 0;
 }
 
 void VkPostprocess::BlitSceneToPostprocess()
@@ -116,52 +132,35 @@ void VkPostprocess::BlitSceneToPostprocess()
 
 	mCurrentPipelineImage = 0;
 
+	// [Karto] A scene never reads its image's old contents, so without multisampling the finished one is handed over uncopied.
+	if (buffers->GetSceneSamples() == VK_SAMPLE_COUNT_1_BIT)
+	{
+		std::swap(buffers->SceneColor, buffers->PipelineImage[mCurrentPipelineImage]);
+		return;
+	}
+
 	VkImageTransition()
 		.AddImage(&buffers->SceneColor, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false)
 		.AddImage(&buffers->PipelineImage[mCurrentPipelineImage], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true)
 		.Execute(fb->GetCommands()->GetDrawCommands());
 
-	if (buffers->GetSceneSamples() != VK_SAMPLE_COUNT_1_BIT)
-	{
-		auto sceneColor = buffers->SceneColor.Image.get();
-		VkImageResolve resolve = {};
-		resolve.srcOffset = { 0, 0, 0 };
-		resolve.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		resolve.srcSubresource.mipLevel = 0;
-		resolve.srcSubresource.baseArrayLayer = 0;
-		resolve.srcSubresource.layerCount = 1;
-		resolve.dstOffset = { 0, 0, 0 };
-		resolve.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		resolve.dstSubresource.mipLevel = 0;
-		resolve.dstSubresource.baseArrayLayer = 0;
-		resolve.dstSubresource.layerCount = 1;
-		resolve.extent = { (uint32_t)sceneColor->width, (uint32_t)sceneColor->height, 1 };
-		cmdbuffer->resolveImage(
-			sceneColor->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-			buffers->PipelineImage[mCurrentPipelineImage].Image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-			1, &resolve);
-	}
-	else
-	{
-		auto sceneColor = buffers->SceneColor.Image.get();
-		VkImageBlit blit = {};
-		blit.srcOffsets[0] = { 0, 0, 0 };
-		blit.srcOffsets[1] = { sceneColor->width, sceneColor->height, 1 };
-		blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		blit.srcSubresource.mipLevel = 0;
-		blit.srcSubresource.baseArrayLayer = 0;
-		blit.srcSubresource.layerCount = 1;
-		blit.dstOffsets[0] = { 0, 0, 0 };
-		blit.dstOffsets[1] = { sceneColor->width, sceneColor->height, 1 };
-		blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-		blit.dstSubresource.mipLevel = 0;
-		blit.dstSubresource.baseArrayLayer = 0;
-		blit.dstSubresource.layerCount = 1;
-		cmdbuffer->blitImage(
-			sceneColor->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-			buffers->PipelineImage[mCurrentPipelineImage].Image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-			1, &blit, VK_FILTER_NEAREST);
-	}
+	auto sceneColor = buffers->SceneColor.Image.get();
+	VkImageResolve resolve = {};
+	resolve.srcOffset = { 0, 0, 0 };
+	resolve.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	resolve.srcSubresource.mipLevel = 0;
+	resolve.srcSubresource.baseArrayLayer = 0;
+	resolve.srcSubresource.layerCount = 1;
+	resolve.dstOffset = { 0, 0, 0 };
+	resolve.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	resolve.dstSubresource.mipLevel = 0;
+	resolve.dstSubresource.baseArrayLayer = 0;
+	resolve.dstSubresource.layerCount = 1;
+	resolve.extent = { (uint32_t)sceneColor->width, (uint32_t)sceneColor->height, 1 };
+	cmdbuffer->resolveImage(
+		sceneColor->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		buffers->PipelineImage[mCurrentPipelineImage].Image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+		1, &resolve);
 }
 
 void VkPostprocess::ImageTransitionScene(bool undefinedSrcLayout)

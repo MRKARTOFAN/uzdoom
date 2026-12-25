@@ -36,7 +36,9 @@ public:
 		AspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		Layout = VK_IMAGE_LAYOUT_UNDEFINED;
 		auto deletelist = fb->GetCommands()->DrawDeleteList.get();
-		deletelist->Add(std::move(PPFramebuffer));
+		for (auto &it : PPFramebuffers)
+			deletelist->Add(std::move(it.second));
+		PPFramebuffers.clear();
 		for (auto &it : RSFramebuffers)
 			deletelist->Add(std::move(it.second));
 		RSFramebuffers.clear();
@@ -52,8 +54,9 @@ public:
 	std::unique_ptr<VulkanImageView> DepthOnlyView;
 	VkImageLayout Layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	VkImageAspectFlags AspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	std::unique_ptr<VulkanFramebuffer> PPFramebuffer;
-	std::map<VkRenderPassKey, std::unique_ptr<VulkanFramebuffer>> RSFramebuffers;
+	// [Karto] By depth attachment: the scene and pipeline images trade places, and only the scene is drawn with one.
+	std::map<VulkanImageView*, std::unique_ptr<VulkanFramebuffer>> PPFramebuffers;
+	std::map<std::pair<VkRenderPassKey, VulkanImageView*>, std::unique_ptr<VulkanFramebuffer>> RSFramebuffers;
 };
 
 class VkImageTransition

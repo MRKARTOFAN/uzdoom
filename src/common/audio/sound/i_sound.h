@@ -117,6 +117,8 @@ public:
 	// Marks a channel's start time without actually playing it.
 	virtual void MarkStartTime (FISoundChannel *chan, float startTime = 0.f) = 0;
 
+	virtual bool IsOutOfRangeSilent () { return false; }
+
 	// Returns position of sound on this channel, in samples.
 	virtual unsigned int GetPosition(FISoundChannel *chan) = 0;
 

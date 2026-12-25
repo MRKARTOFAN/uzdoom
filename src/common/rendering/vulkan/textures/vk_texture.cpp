@@ -163,7 +163,7 @@ void VkTextureManager::CreateNullTexture()
 void VkTextureManager::CreateShadowmap()
 {
 	Shadowmap.Image = ImageBuilder()
-		.Size(gl_shadowmap_quality, 1024)
+		.Size(gl_shadowmap_quality, IShadowMap::Rows)
 		.Format(VK_FORMAT_R32_SFLOAT)
 		.Usage(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)
 		.DebugName("VkRenderBuffers.Shadowmap")
@@ -196,23 +196,6 @@ void VkTextureManager::SetLightmap(int LMTextureSize, int LMTextureCount, const 
 	int count = LMTextureCount;
 	int pixelsize = 8;
 
-	Lightmap.Reset(fb);
-
-	Lightmap.Image = ImageBuilder()
-		.Size(w, h, 1, count)
-		.Format(VK_FORMAT_R16G16B16A16_SFLOAT)
-		.Usage(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
-		.DebugName("VkRenderBuffers.Lightmap")
-		.Create(fb->device.get());
-
-	Lightmap.View = ImageViewBuilder()
-		.Type(VK_IMAGE_VIEW_TYPE_2D_ARRAY)
-		.Image(Lightmap.Image.get(), VK_FORMAT_R16G16B16A16_SFLOAT)
-		.DebugName("VkRenderBuffers.LightmapView")
-		.Create(fb->device.get());
-
-	auto cmdbuffer = fb->GetCommands()->GetTransferCommands();
-
 	int totalSize = w * h * count * pixelsize;
 
 	auto stagingBuffer = BufferBuilder()
@@ -233,21 +216,57 @@ void VkTextureManager::SetLightmap(int LMTextureSize, int LMTextureCount, const 
 	}
 	stagingBuffer->Unmap();
 
+	CreateLightmapImage(LMTextureSize, count, VK_FORMAT_R16G16B16A16_SFLOAT, 0, std::move(stagingBuffer));
+}
+
+void VkTextureManager::CreateBakedAO(int size, int layers)
+{
+	CreateLightmapImage(size, layers, VK_FORMAT_R8_UNORM, VK_IMAGE_USAGE_STORAGE_BIT, nullptr);
+}
+
+void VkTextureManager::CreateLightmapImage(int size, int count, VkFormat format, VkImageUsageFlags usage, std::unique_ptr<VulkanBuffer> stagingBuffer)
+{
+	Lightmap.Reset(fb);
+
+	Lightmap.Image = ImageBuilder()
+		.Size(size, size, 1, count)
+		.Format(format)
+		.Usage(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | usage)
+		.DebugName("VkRenderBuffers.Lightmap")
+		.Create(fb->device.get());
+
+	Lightmap.View = ImageViewBuilder()
+		.Type(VK_IMAGE_VIEW_TYPE_2D_ARRAY)
+		.Image(Lightmap.Image.get(), format)
+		.DebugName("VkRenderBuffers.LightmapView")
+		.Create(fb->device.get());
+
+	auto cmdbuffer = fb->GetCommands()->GetTransferCommands();
+
 	VkImageTransition()
 		.AddImage(&Lightmap, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true, 0, count)
 		.Execute(cmdbuffer);
 
-	VkBufferImageCopy region = {};
-	region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	region.imageSubresource.layerCount = count;
-	region.imageExtent.depth = 1;
-	region.imageExtent.width = w;
-	region.imageExtent.height = h;
-	cmdbuffer->copyBufferToImage(stagingBuffer->buffer, Lightmap.Image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+	if (stagingBuffer)
+	{
+		VkBufferImageCopy region = {};
+		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		region.imageSubresource.layerCount = count;
+		region.imageExtent.depth = 1;
+		region.imageExtent.width = size;
+		region.imageExtent.height = size;
+		cmdbuffer->copyBufferToImage(stagingBuffer->buffer, Lightmap.Image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+	}
+	else
+	{
+		const VkClearColorValue white = { { 1.f, 1.f, 1.f, 1.f } };
+		const VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, uint32_t(count) };
+		cmdbuffer->clearColorImage(Lightmap.Image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &white, 1, &range);
+	}
 
 	VkImageTransition()
 		.AddImage(&Lightmap, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false, 0, count)
 		.Execute(cmdbuffer);
 
-	fb->GetCommands()->TransferDeleteList->Add(std::move(stagingBuffer));
+	if (stagingBuffer) fb->GetCommands()->TransferDeleteList->Add(std::move(stagingBuffer));
 }

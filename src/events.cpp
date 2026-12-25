@@ -690,7 +690,7 @@ void EventManager::WorldThingSpawned(AActor* actor)
 	if (ShouldCallStatic(true)) staticEventManager.WorldThingSpawned(actor);
 
 	for (DStaticEventHandler* handler = FirstEventHandler; handler; handler = handler->next)
-		handler->WorldThingSpawned(actor);
+		if (handler->HotEventMask() & DStaticEventHandler::HotSpawned) handler->WorldThingSpawned(actor);
 }
 
 void EventManager::WorldThingDied(AActor* actor, AActor* inflictor)
@@ -815,7 +815,7 @@ void EventManager::WorldThingDestroyed(AActor* actor)
 		return;
 
 	for (DStaticEventHandler* handler = LastEventHandler; handler; handler = handler->prev)
-		handler->WorldThingDestroyed(actor);
+		if (handler->HotEventMask() & DStaticEventHandler::HotDestroyed) handler->WorldThingDestroyed(actor);
 
 	if (ShouldCallStatic(true)) staticEventManager.WorldThingDestroyed(actor);
 }
@@ -1039,7 +1039,7 @@ bool EventManager::CheckReplacement( PClassActor *replacee, PClassActor **replac
 	if (ShouldCallStatic(false)) final = staticEventManager.CheckReplacement(replacee, replacement);
 
 	for (DStaticEventHandler *handler = FirstEventHandler; handler; handler = handler->next)
-		handler->CheckReplacement(replacee,replacement,&final);
+		if (handler->HotEventMask() & DStaticEventHandler::HotReplacement) handler->CheckReplacement(replacee,replacement,&final);
 	return final;
 }
 
@@ -1723,6 +1723,24 @@ static bool isEmptyInt(VMFunction *func)
 	return (code == nullptr || code->word == (0x00048000|OP_RET));
 }
 
+uint32_t DStaticEventHandler::HotEventMask()
+{
+	uint32_t mask = HotEvents.load(std::memory_order_relaxed);
+	if (mask & HotKnown) return mask;
+	mask = HotKnown;
+	{
+		IFVIRTUAL(DStaticEventHandler, WorldThingSpawned) if (!isEmpty(func)) mask |= HotSpawned;
+	}
+	{
+		IFVIRTUAL(DStaticEventHandler, CheckReplacement) if (!isEmpty(func)) mask |= HotReplacement;
+	}
+	{
+		IFVIRTUAL(DStaticEventHandler, WorldThingDestroyed) if (!isEmpty(func)) mask |= HotDestroyed;
+	}
+	HotEvents.store(mask, std::memory_order_relaxed);
+	return mask;
+}
+
 // ===========================================
 //
 //  Event handlers
@@ -2085,7 +2103,9 @@ FRenderEvent EventManager::SetupRenderEvent()
 	e.ViewPitch = vp.Angles.Pitch;
 	e.ViewRoll = vp.Angles.Roll;
 	e.FracTic = vp.TicFrac;
-	e.Camera = vp.camera;
+	// [Karto] The frame's camera can be the publish's copy, which scripts must not get hold of.
+	AActor* const camera = players[consoleplayer].camera;
+	e.Camera = camera != nullptr ? camera : vp.camera;
 	return e;
 }
 
@@ -2103,16 +2123,28 @@ void DStaticEventHandler::RenderFrame()
 	*/
 }
 
+bool D_BeginHudDefer();
+void D_EndHudDefer(DStaticEventHandler* handler, EHudState state, bool overlay);
+
+static bool ReadsFrameView(const PClass* cls)
+{
+	for (; cls != nullptr; cls = cls->ParentClass)
+		if (cls->bReadsFrameView) return true;
+	return false;
+}
+
 void DStaticEventHandler::RenderOverlay(EHudState state)
 {
 	IFVIRTUAL(DStaticEventHandler, RenderOverlay)
 	{
 		// don't create excessive DObjects if not going to be processed anyway
 		if (isEmpty(func)) return;
+		const bool defer = ReadsFrameView(GetClass()) && D_BeginHudDefer();
 		FRenderEvent e = owner->SetupRenderEvent();
 		e.HudState = int(state);
 		VMValue params[2] = { (DStaticEventHandler*)this, &e };
 		VMCall(func, params, 2, nullptr, 0);
+		if (defer) D_EndHudDefer(this, state, true);
 	}
 }
 
@@ -2122,10 +2154,12 @@ void DStaticEventHandler::RenderUnderlay(EHudState state)
 	{
 		// don't create excessive DObjects if not going to be processed anyway
 		if (isEmpty(func)) return;
+		const bool defer = ReadsFrameView(GetClass()) && D_BeginHudDefer();
 		FRenderEvent e = owner->SetupRenderEvent();
 		e.HudState = int(state);
 		VMValue params[2] = { (DStaticEventHandler*)this, &e };
 		VMCall(func, params, 2, nullptr, 0);
+		if (defer) D_EndHudDefer(this, state, false);
 	}
 }
 

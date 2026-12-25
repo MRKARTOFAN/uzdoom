@@ -62,6 +62,8 @@ uint64_t I_msTimeFS();
 // Nanosecond-accurate time
 uint64_t I_nsTime();
 
+void I_SleepNS(uint64_t ns);
+
 // Reset the timer after a lengthy operation
 void I_ResetFrameTime();
 

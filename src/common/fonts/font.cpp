@@ -26,6 +26,7 @@
 
 #include <climits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1283,7 +1284,7 @@ int FFont::GetCharWidth (int code) const
 	//by some of the dependencies.
 	if (IsValidDynamicFont())
 	{
-		return DynamicFontAtlas->GetGlyphs().GetGlyphByCodepoint(code).width  * InvSupersampleFactor;
+		return GetDynamicFontAtlas()->GetGlyphs().GetGlyphByCodepoint(code).width  * InvSupersampleFactor;
 	}
 	else
 	{
@@ -1315,7 +1316,7 @@ bool FFont::CanPrint(const char32_t utf32char) const
 {
 	if (Type == EFontType::Dynamic)
 	{
-		return DynamicFontAtlas->GetFont()->GetGlyphIndex(utf32char);
+		return GetDynamicFontAtlas()->GetFont()->GetGlyphIndex(utf32char);
 	}
 	return false;
 }
@@ -1342,7 +1343,7 @@ bool FFont::CanPrint(const uint8_t *string) const
 		for (auto c : utf32String)
 		{
 			uint32_t codepoint = c;
-			if (!DynamicFontAtlas->GetFont()->GetGlyphIndex(codepoint))
+			if (!GetDynamicFontAtlas()->GetFont()->GetGlyphIndex(codepoint))
 			{
 				return false;
 			}
@@ -1581,15 +1582,33 @@ FFont::FFont (int lump, FName nm)
 	noTranslate = false;
 }
 
+// [Karto] Can run on the tic worker, which records the HUD.
+struct FDynamicFont
+{
+	std::vector<uint8_t> Data;
+	int Scale = 1;
+	std::unique_ptr<Trex::Atlas> Atlas;
+	std::unique_ptr<Trex::TextShaper> Shaper;
+	FImageTexture* Image = nullptr;
+	FGameTexture* Texture = nullptr;
+
+	FDynamicFont& Build();
+};
+
 class FTrexAtlasImageSource : public FImageSource
 {
 	const Trex::Atlas::Bitmap *TrexBitmap = nullptr;
   public:
-	FTrexAtlasImageSource(const Trex::Atlas::Bitmap * tBmp, int width, int height)
+	FTrexAtlasImageSource()
+	{
+		Width = Height = 1;
+	}
+
+	void SetBitmap(const Trex::Atlas::Bitmap * tBmp)
 	{
 		TrexBitmap = tBmp;
-		Width     = width;
-		Height    = height;
+		Width     = tBmp->Width();
+		Height    = tBmp->Height();
 	}
 
 	virtual int CopyPixels(FBitmap *dest, int conversion, int frame = 0) override
@@ -1612,15 +1631,46 @@ class FTrexAtlasImageSource : public FImageSource
 	}
 };
 
-FFont::FFont(const char *fontname, Trex::Atlas* fontAtlas, const int superSampleScale)
+FDynamicFont& FDynamicFont::Build()
+{
+	static std::mutex lock;
+	std::lock_guard<std::mutex> guard(lock);
+	if (Shaper) return *this;
+	Atlas = std::make_unique<Trex::Atlas>(std::span<const uint8_t>(Data), 16 * Scale, Trex::Charset::Full(), Trex::RenderMode::DEFAULT);
+	const Trex::Atlas::Bitmap& bitmap = Atlas->GetBitmap();
+	static_cast<FTrexAtlasImageSource*>(Image->GetImage())->SetBitmap(&bitmap);
+	Image->SetSize(bitmap.Width(), bitmap.Height());
+	Texture->SetSize(bitmap.Width(), bitmap.Height());
+	Data = {};
+	Shaper = std::make_unique<Trex::TextShaper>(*Atlas);
+	return *this;
+}
+
+Trex::Atlas* FFont::GetDynamicFontAtlas() const
+{
+	return DynamicFont ? DynamicFont->Build().Atlas.get() : nullptr;
+}
+
+FGameTexture* FFont::GetDynamicFontAtlasTexture() const
+{
+	return DynamicFont ? DynamicFont->Build().Texture : nullptr;
+}
+
+Trex::TextShaper* FFont::GetDynamicTextShaper() const
+{
+	return DynamicFont ? DynamicFont->Build().Shaper.get() : nullptr;
+}
+
+FFont::FFont(const char *fontname, std::span<const uint8_t> fontData, const Trex::Font& font, const int superSampleScale)
 {
 	noTranslate    = true;
 	GlobalKerning  = false;
 	SpaceWidth     = 0;
 
 	Type = EFontType::Dynamic;
-	DynamicFontAtlas = fontAtlas;
-	DynamicTextShaper = new Trex::TextShaper(*fontAtlas);
+	DynamicFont = std::make_shared<FDynamicFont>();
+	DynamicFont->Data.assign(fontData.begin(), fontData.end());
+	DynamicFont->Scale = superSampleScale;
 
 	FirstChar = LastChar = 0;
 	Next                 = FirstFont;
@@ -1630,17 +1680,12 @@ FFont::FFont(const char *fontname, Trex::Atlas* fontAtlas, const int superSample
 	Cursor               = '_';
 	noTranslate          = false;
 
-	const Trex::Atlas::Bitmap& trexBitmap = fontAtlas->GetBitmap();
-	FTrexAtlasImageSource* src = new FTrexAtlasImageSource(&trexBitmap, trexBitmap.Width(), trexBitmap.Height());
-	FImageTexture *img = new FImageTexture(src);
-	img->SetSize(trexBitmap.Width(), trexBitmap.Height());
-	FGameTexture  *tex   = MakeGameTexture(img, nullptr, ETextureType::FontChar);
-	tex->SetSize(trexBitmap.Width(), trexBitmap.Height());
-	TexMan.AddGameTexture(tex);
-	DynamicFontAtlasTexture = tex;
+	DynamicFont->Image = new FImageTexture(new FTrexAtlasImageSource);
+	DynamicFont->Texture = MakeGameTexture(DynamicFont->Image, nullptr, ETextureType::FontChar);
+	TexMan.AddGameTexture(DynamicFont->Texture);
 	assert(superSampleScale > 0.0);
 	InvSupersampleFactor          = 1.0 / (superSampleScale);
-	const int height     = (16.0/fontAtlas->GetFont()->face->units_per_EM)*(fontAtlas->GetFont()->face->ascender - fontAtlas->GetFont()->face->descender);
+	const int height     = (16.0/font.face->units_per_EM)*(font.face->ascender - font.face->descender);
 	FontHeight = ceil(height);
 }
 

@@ -25,6 +25,10 @@ BonesResult ApplyBones();
 
 void main()
 {
+	#ifdef RETAINED_WORLD
+		retainedSurfaceID = uint(aSurfaceID) + uint(retainedPush.uDataIndex);
+		vRetainedSurfaceID = retainedSurfaceID;
+	#endif
 	float ClipDistance0, ClipDistance1, ClipDistance2, ClipDistance3, ClipDistance4;
 
 	vec2 parmTexCoord;
@@ -54,6 +58,9 @@ void main()
 
 	#ifndef SIMPLE
 		vLightmap = aLightmap;
+		#ifdef WORLD_MODE
+			if (vLightmap.z < -1.5 && worldParams[0].z == 0.0) vLightmap.z = -1.0;
+		#endif
 
 		pixelpos.xyz = worldcoord.xyz;
 		pixelpos.w = -eyeCoordPos.z/eyeCoordPos.w;
@@ -97,7 +104,16 @@ void main()
 		vTexCoord = TextureMatrix * vec4(parmTexCoord, 0.0, 1.0);
 	#endif
 
-	gl_Position = ProjectionMatrix * eyeCoordPos;
+	// [Karto] Moving along the ray through the eye changes no pixel, and light and fog still see the pulled position.
+	// Lightmap index -1 to -1.5 holds the pull (ESpriteDepth).
+	float ownDepth = 1.0;
+	#ifdef GPU_SPRITE_INSTANCES
+		ownDepth = spriteOwnDepth;
+	#elif !defined(SIMPLE)
+		if (aLightmap.z < -1.0 && aLightmap.z > -1.5) ownDepth = 1.0 / (1.0 + (aLightmap.z + 1.0) * 2.0);
+	#endif
+	if (ownDepth != 1.0) gl_Position = ProjectionMatrix * vec4(eyeCoordPos.xyz * ownDepth, 1.0);
+	else gl_Position = ProjectionMatrix * eyeCoordPos;
 
 	#ifdef VULKAN_COORDINATE_SYSTEM
 	gl_Position.z = (gl_Position.z + gl_Position.w) / 2.0;
@@ -167,7 +183,11 @@ void AddWeightedBone(uint boneIndex, float weight, inout vec4 position, inout ve
 BonesResult ApplyBones()
 {
 	BonesResult result;
+	#ifdef MODEL_INSTANCES
+	if (false)
+	#else
 	if (uBoneIndexBase >= 0 && aBoneWeight != vec4(0.0))
+	#endif
 	{
 		result.Position = vec4(0.0);
 		result.Normal = vec3(0.0);

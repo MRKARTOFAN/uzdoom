@@ -35,6 +35,7 @@
 #include "c_cvars.h"
 #include "version.h"
 #include "common/scripting/dap/GameEventEmit.h"
+#include <mutex>
 
 #ifdef HAVE_VM_JIT
 #ifdef __DragonFly__
@@ -312,6 +313,10 @@ static bool CanJit(VMScriptFunction *func)
 
 void VMScriptFunction::JitCompile()
 {
+	// [Karto] In a net game a menu can make its first call while the tic worker makes one, and both write the shared code pool.
+	static std::mutex lock;
+	std::lock_guard<std::mutex> guard(lock);
+	if (ScriptCall != &VMScriptFunction::FirstScriptCall) return;
 	if(!(VarFlags & VARF_Abstract))
 	{
 	#ifdef HAVE_VM_JIT
